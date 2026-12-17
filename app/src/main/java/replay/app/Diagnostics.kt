@@ -25,7 +25,7 @@ import org.drinkless.tdlib.TdApi
 import java.util.ArrayDeque
 import java.util.Locale
 
-/** Opt-in, bounded in-memory telemetry. Never records credentials, chat names, file paths or URLs. */
+/** Opt-in, bounded in-memory telemetry. Reports the original audio filename (not its local path); never records credentials or URLs. */
 @UnstableApi
 object Diagnostics {
     @Volatile var enabled=false; private set
@@ -47,23 +47,31 @@ object Diagnostics {
     private var firstByte:Long?=null;private var requestMs:Long?=null;private var resolveMs:Long?=null
     private var openMs:Long?=null;private var cacheKind="—";private var lastReady:Long?=null;private var lastOutput:Long?=null;private var lastSeek:Long?=null
     private var lastCpuAt=0L;private var lastCpu=0L
+    private var originalName="—";private var originalFormat="—";private var sourceKey=""
+    private var resolvedCache="—";private var initialCache="—";private var initialFirst:Long?=null;private var openingCount=0
+    private var diskReads=0L;private var diskBytes=0L;private var diskSeeks=0L
+    private var indexSummary="—"
     private data class FileState(val size:Long,val downloaded:Long,val prefix:Long,val offset:Long,val complete:Boolean,val at:Long,val speed:Double)
     fun now()=SystemClock.elapsedRealtime()
-    fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false)}
+    fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
-    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=0;lastCpu=0}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—"}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
     private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
     fun timing(name:String,ms:Long){if(enabled)synchronized(lock){if(enabled){sampleLocked(name,ms);eventLocked("$name: $ms ms")}}}
-    fun track(){if(enabled)synchronized(lock){if(!enabled)return;trackStart=now();seekStart=0;bufferStart=0;hadOutput=false;decoder="—";format="—";lastReady=null;lastOutput=null;lastSeek=null;eventLocked("Media item transition")}}
-    fun sourceBegin(){if(enabled)synchronized(lock){if(enabled){requestMs=null;resolveMs=null;openMs=null;firstByte=null;cacheKind="—"}}}
+    fun track(key:String){if(enabled)synchronized(lock){if(!enabled)return;trackStart=now();seekStart=0;bufferStart=0;hadOutput=false;decoder="—";format="—";lastReady=null;lastOutput=null;lastSeek=null;if(sourceKey!=key){sourceKey=key;originalName="—";originalFormat="—";initialCache="—";initialFirst=null;openingCount=0};eventLocked("Media item transition")}}
+    fun sourceBegin(t:Track){if(enabled)synchronized(lock){if(enabled){if(sourceKey!=t.key){sourceKey=t.key;initialCache="—";initialFirst=null;openingCount=0};originalName=t.name.substringAfterLast('/').substringAfterLast('\\');originalFormat=t.formatLabel;resolvedCache="—";requestMs=null;resolveMs=null;openMs=null;firstByte=null;cacheKind="—"}}}
     fun search(ms:Long,count:Int){if(enabled)synchronized(lock){if(enabled){searchMs=ms;searchCount=count;sampleLocked("Library query",ms)}}}
+    fun cacheAtResolve(f:TdApi.File){if(enabled)synchronized(lock){if(enabled)resolvedCache=when{f.local.isDownloadingCompleted->"complete";f.local.downloadedSize>0->"partial";else->"cold"}}}
     fun resolved(ms:Long){if(enabled)synchronized(lock){if(enabled){resolveMs=ms;sampleLocked("Resolve",ms);eventLocked("File resolved: $ms ms")}}}
     fun requested(ms:Long){if(enabled)synchronized(lock){if(enabled){requestMs=ms;sampleLocked("TDLib download request",ms);eventLocked("TDLib download request: $ms ms")}}}
-    fun opened(f:TdApi.File,ms:Long,position:Long){if(enabled)synchronized(lock){if(!enabled)return;currentId=f.id;currentSize=f.size;openMs=ms;firstByte=null;cacheKind=when{f.local.isDownloadingCompleted->"complete";f.local.downloadedPrefixSize>0->"partial";else->"cold"};when(cacheKind){"complete"->completeOpens++;"partial"->partialOpens++;else->coldOpens++};fileLocked(f);sampleLocked("Source open request total",ms);if(position>0)seekReads++;eventLocked("Source open: $cacheKind, total $ms ms, offset $position")}}
-    fun first(id:Int,ms:Long){if(enabled)synchronized(lock){if(enabled){if(id==currentId)firstByte=ms;sampleLocked("Open to first byte",ms);eventLocked("First source byte: $ms ms")}}}
+    fun opened(f:TdApi.File,ms:Long,position:Long){if(enabled)synchronized(lock){if(!enabled)return;currentId=f.id;currentSize=f.size;openMs=ms;firstByte=null;cacheKind=when{f.local.isDownloadingCompleted->"complete";f.local.downloadedPrefixSize>0->"partial";else->"cold"};openingCount++;if(openingCount==1)initialCache=if(resolvedCache!="—")resolvedCache else cacheKind;when(cacheKind){"complete"->completeOpens++;"partial"->partialOpens++;else->coldOpens++};fileLocked(f);sampleLocked("Source open request total",ms);if(position>0)seekReads++;eventLocked("Source open: $cacheKind, total $ms ms, offset $position")}}
+    fun first(id:Int,ms:Long){if(enabled)synchronized(lock){if(enabled){if(id==currentId){firstByte=ms;if(openingCount==1&&initialFirst==null)initialFirst=ms};sampleLocked("Open to first byte",ms);eventLocked("First source byte: $ms ms")}}}
     fun read(n:Int){if(enabled)synchronized(lock){if(enabled){reads++;bytes+=n}}}
+    fun physicalRead(n:Int){if(enabled)synchronized(lock){if(enabled){diskReads++;diskBytes+=n}}}
+    fun physicalSeek(){if(enabled)synchronized(lock){if(enabled)diskSeeks++}}
+    fun indexFinished(ok:Boolean,pages:Int,tracks:Int,ms:Long){if(enabled)synchronized(lock){if(enabled){indexSummary="${if(ok)"complete" else "paused"} / $pages pages / $tracks audio rows / $ms ms";sampleLocked("Library sync",ms);eventLocked("Index $indexSummary")}}}
     fun waited(ms:Long){if(enabled)synchronized(lock){if(enabled){waits++;waitMs+=ms;sampleLocked("Data wait",ms);if(ms>=100)eventLocked("Data wait: $ms ms")}}}
     private fun fileLocked(f:TdApi.File){val t=now();val old=files[f.id];val n=f.local.downloadedSize;val dt=if(old==null)0 else t-old.at;val speed=if(old!=null&&dt>=100&&n>=old.downloaded)(n-old.downloaded)*1000.0/dt else old?.speed?:0.0;files[f.id]=FileState(f.size,n,f.local.downloadedPrefixSize,f.local.downloadOffset,f.local.isDownloadingCompleted,t,speed)}
     fun file(f:TdApi.File){if(enabled)synchronized(lock){if(enabled&&(f.id==currentId||f.id in planned))fileLocked(f)}}
@@ -72,7 +80,7 @@ object Diagnostics {
     fun network(state:String){if(enabled)synchronized(lock){if(enabled&&network!=state){network=state;eventLocked("TDLib connection: $state")}}}
     fun attach(player:ExoPlayer){
         player.addListener(object:Player.Listener{
-            override fun onMediaItemTransition(mediaItem:androidx.media3.common.MediaItem?,reason:Int){if(mediaItem!=null)track()}
+            override fun onMediaItemTransition(mediaItem:androidx.media3.common.MediaItem?,reason:Int){if(mediaItem!=null)track(mediaItem.mediaId)}
             override fun onPlaybackStateChanged(state:Int){if(!enabled)return;synchronized(lock){if(!enabled)return;playerState=when(state){Player.STATE_IDLE->"IDLE";Player.STATE_BUFFERING->"BUFFERING";Player.STATE_READY->"READY";Player.STATE_ENDED->"ENDED";else->"$state"};eventLocked("Player $playerState");val t=now();if(state==Player.STATE_BUFFERING){if(bufferStart==0L){bufferStart=t;if(hadOutput&&seekStart==0L)rebuffer++}}else if(state==Player.STATE_READY){if(bufferStart!=0L){sampleLocked("Buffering",t-bufferStart);bufferStart=0};if(trackStart!=0L&&lastReady==null){lastReady=t-trackStart;sampleLocked("Transition to ready",lastReady!!)};if(seekStart!=0L){lastSeek=t-seekStart;sampleLocked("Seek to ready",lastSeek!!);eventLocked("Seek ready: $lastSeek ms");seekStart=0}}else bufferStart=0}}
             override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){if(enabled&&reason==Player.DISCONTINUITY_REASON_SEEK)synchronized(lock){if(enabled){seekStart=now();eventLocked("Seek: ${oldPosition.positionMs} -> ${newPosition.positionMs} ms");if(player.playbackState==Player.STATE_READY){eventLocked("Seek remained ready (output latency not measured)");seekStart=0}}}}
             override fun onPlayerError(error:androidx.media3.common.PlaybackException){event("Player error code ${error.errorCode}")}
@@ -95,10 +103,11 @@ object Diagnostics {
             buildString{
                 appendLine("REPLAY ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | DBG")
                 appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")
-                appendLine("Format: $format\nDecoder: $decoder")
+                appendLine("File: $originalName [$originalFormat]\nFormat: $format\nDecoder: $decoder")
                 appendLine("Resolve: ${ms(resolveMs)} | TDLib download call: ${ms(requestMs)}")
                 appendLine("Source open/request total: ${ms(openMs)}")
-                appendLine("Open → first byte: ${ms(firstByte)} | cache: $cacheKind")
+                appendLine("Initial open → first byte: ${ms(initialFirst)} | initial cache: $initialCache")
+                appendLine("Latest open → first byte: ${ms(firstByte)} | cache: $cacheKind | track opens: $openingCount")
                 appendLine("Transition → ready: ${ms(lastReady)}\nTransition → audio advancing: ${ms(lastOutput)}")
                 appendLine("Last seek → ready: ${ms(lastSeek)} | ranged opens: $seekReads")
                 appendLine("Buffered: ${String.format(Locale.US,"%.2f",buffered/1000.0)} s | rebuffer: $rebuffer | underruns: $underruns")
@@ -107,11 +116,13 @@ object Diagnostics {
                 appendLine("Prefix: ${f?.let{mib(it.prefix)}?:"—"} | offset: ${f?.offset?:0}")
                 appendLine("Recent download sample: ${f?.let{if(at-it.at>3000||it.complete)"—" else mib(it.speed.toLong())+"/s"}?:"—"}")
                 appendLine("Source reads: $reads | bytes: ${mib(bytes)} | waits: $waits / $waitMs ms")
+                appendLine("Physical reads: $diskReads | bytes: ${mib(diskBytes)} | physical seeks: $diskSeeks")
                 appendLine("Source opens: complete $completeOpens / partial $partialOpens / cold $coldOpens")
                 appendLine("Prefetch completed (observed): $ready / ${next.size}")
                 appendLine("Cache last scan: ${cacheBytes?.let{mib(it)}?:"—"} / ${Library.prefs().getInt("cacheMiB",512)} MiB | files: ${cacheCount?:"—"}")
                 appendLine("PSS: ${String.format(Locale.US,"%.1f",mem)} MiB | process CPU: ${usage?.let{String.format(Locale.US,"%.1f%%",it)}?:"—"} (one core=100%)")
                 appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
+                appendLine("Last index: $indexSummary")
                 appendLine("Last library query: ${ms(searchMs)} / ${searchCount?:"—"} rows")
                 appendLine("\nLatency samples (ms): n / P50 / P95 / P99")
                 for((name,q) in samples){

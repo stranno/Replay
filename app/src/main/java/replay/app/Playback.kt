@@ -44,15 +44,17 @@ object Downloads {
         val msg=Telegram.call(TdApi.GetMessage(t.chat,t.message)) as TdApi.Message
         return audioFile(msg) ?: throw IOException("Audio no longer available")
     }
-    fun request(t:Track,priority:Int,pin:Boolean=false):TdApi.File = synchronized(lock) {
+    fun request(t:Track,priority:Int,pin:Boolean=false,position:Long=0L,completeMode:Boolean=false):TdApi.File = synchronized(lock) {
         val started=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L
         val f=resolve(t)
-        if(started!=0L)Diagnostics.resolved(Diagnostics.now()-started)
+        if(started!=0L){Diagnostics.resolved(Diagnostics.now()-started);Diagnostics.cacheAtResolve(f)}
+        // Do not let a lower-priority prefetch reposition an active playback download.
+        if(!pin&&f.id in pins)return@synchronized f
         if(pin)pins[f.id]=(pins[f.id]?:0)+1
         try {
             Library.touch(t.account,f)
             if(f.local.isDownloadingCompleted) { tags(t,f); f }
-            else {val requestAt=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L;val result=Telegram.call(TdApi.DownloadFile(f.id,priority,0,0,false)) as TdApi.File;if(requestAt!=0L)Diagnostics.requested(Diagnostics.now()-requestAt);result}
+            else {val requestAt=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L;val offset=if(pin)ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode) else 0L;val result=Telegram.call(TdApi.DownloadFile(f.id,priority,offset,0,false)) as TdApi.File;if(pin&&offset!=0L)Diagnostics.event("Range request at $offset");if(requestAt!=0L)Diagnostics.requested(Diagnostics.now()-requestAt);result}
         } catch(e:Exception) { if(pin)unpin(f.id);throw e }
     }
     fun unpin(id:Int) = synchronized(lock) { val n=(pins[id]?:0)-1; if(n<=0)pins.remove(id) else pins[id]=n; Unit }
@@ -89,6 +91,8 @@ class AudioSource : BaseDataSource(true) {
     private var handle:RandomAccessFile?=null;private var path:String?=null;private var started=false;private var track:Track?=null
     private var lastRequest=0L;private var state:TdApi.File?=null
     private var debugOpened=0L;private var debugFirst=false
+    private var completeMode=false;private var taggedComplete=false
+    private var ahead:ByteArray?=null;private var aheadStart=0L;private var aheadSize=0;private var physicalPosition=-1L
     override fun getUri():Uri?=uri
     override fun open(spec:DataSpec):Long {
         transferInitializing(spec);uri=spec.uri
@@ -96,13 +100,14 @@ class AudioSource : BaseDataSource(true) {
             if(uri?.scheme!="replay"||uri?.host!="track")throw IOException("Unsupported URI")
             val t=Library.track(uri!!.pathSegments.joinToString("/"))?:throw IOException("Track not in selected library")
             track=t;debugOpened=if(Diagnostics.enabled)Diagnostics.now() else 0L;debugFirst=false
-            if(debugOpened!=0L)Diagnostics.sourceBegin()
-            val f=Downloads.request(t,32,true);id=f.id;state=f;position=spec.position
+            if(debugOpened!=0L)Diagnostics.sourceBegin(t)
+            completeMode=Library.prefs().getBoolean("complete",false);taggedComplete=false;lastRequest=0L
+            val f=Downloads.request(t,32,true,spec.position,completeMode);id=f.id;state=f;position=spec.position;lastRequest=System.nanoTime()
             if(debugOpened!=0L)Diagnostics.opened(f,Diagnostics.now()-debugOpened,position)
             val size=if(f.size>0)f.size else t.size
             if(size<=0||position>size)throw IOException("Unknown or invalid file size")
             remaining=if(spec.length==C.LENGTH_UNSET.toLong())size-position else minOf(size-position,spec.length)
-            if(Library.prefs().getBoolean("complete",false))waitForBytes(true)
+            if(completeMode)waitForBytes(true)
             transferStarted(spec);started=true;return remaining
         } catch(e:Exception){close();throw IOException("Cannot open audio: ${e.message}",e)}
     }
@@ -119,24 +124,44 @@ class AudioSource : BaseDataSource(true) {
             if(if(complete)f.local.isDownloadingCompleted else available(f)>0){if(debugWait!=0L)Diagnostics.waited(Diagnostics.now()-debugWait);return f}
             if(System.nanoTime()>=deadline){if(Diagnostics.enabled)Diagnostics.event("Source data wait timeout");throw IOException("Waiting for Telegram audio timed out")}
             val now=System.nanoTime()
-            if(!f.local.isDownloadingActive && now-lastRequest>2_000_000_000L){lastRequest=now;if(Diagnostics.enabled)Diagnostics.event("Retry TDLib download request");state=Telegram.call(TdApi.DownloadFile(id,32,0,0,false)) as TdApi.File}
+            val offset=ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode||complete)
+            if((!f.local.isDownloadingActive||offset!=f.local.downloadOffset)&&now-lastRequest>2_000_000_000L){lastRequest=now;Diagnostics.event("TDLib range/retry at $offset");state=Telegram.call(TdApi.DownloadFile(id,32,offset,0,false)) as TdApi.File}
             try{Thread.sleep(100)}catch(e:InterruptedException){Thread.currentThread().interrupt();throw IOException("Cancelled",e)}
         }
     }
+    private fun delivered(n:Int):Int {
+        if(Diagnostics.enabled){if(!debugFirst&&debugOpened!=0L){Diagnostics.first(id,Diagnostics.now()-debugOpened);debugFirst=true};Diagnostics.read(n)}
+        position+=n;remaining-=n;bytesTransferred(n);return n
+    }
+    private fun invalidateHandle(){runCatching{handle?.close()};handle=null;path=null;physicalPosition=-1L;aheadSize=0}
     override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
         if(length==0)return 0;if(remaining<=0)return C.RESULT_END_OF_INPUT
+        if(aheadSize>0&&position>=aheadStart&&position-aheadStart<aheadSize){
+            val start=(position-aheadStart).toInt();val n=minOf(length,aheadSize-start,remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            System.arraycopy(ahead!!,start,buffer,offset,n);return delivered(n)
+        }
         repeat(3){
             val f=waitForBytes();val l=f.local
             try {
-                if(handle==null||path!=l.path){handle?.close();handle=RandomAccessFile(l.path,"r");path=l.path}
-                val h=handle!!;h.seek(position);val n=h.read(buffer,offset,minOf(length.toLong(),remaining,available(f)).toInt())
-                if(n>0){if(Diagnostics.enabled){if(!debugFirst&&debugOpened!=0L){Diagnostics.first(id,Diagnostics.now()-debugOpened);debugFirst=true};Diagnostics.read(n)};position+=n;remaining-=n;bytesTransferred(n);if(l.isDownloadingCompleted)track?.let{Downloads.tags(it,f)};return n}
+                if(handle==null||path!=l.path){invalidateHandle();handle=RandomAccessFile(l.path,"r");path=l.path}
+                val h=handle!!;if(physicalPosition!=position){h.seek(position);physicalPosition=position;Diagnostics.physicalSeek()}
+                val safe=minOf(remaining,available(f))
+                // Read ahead only within TDLib's confirmed contiguous prefix; never read sparse holes.
+                val n=if(length<ReadPolicy.READ_AHEAD&&safe>length){
+                    val data=ahead?:ByteArray(ReadPolicy.READ_AHEAD).also{ahead=it}
+                    val actual=h.read(data,0,minOf(safe,ReadPolicy.READ_AHEAD.toLong()).toInt())
+                    if(actual>0){physicalPosition+=actual;Diagnostics.physicalRead(actual);aheadStart=position;aheadSize=actual;val copy=minOf(length,actual);System.arraycopy(data,0,buffer,offset,copy);copy}else actual
+                }else{
+                    aheadSize=0;val actual=h.read(buffer,offset,minOf(length.toLong(),safe).toInt());if(actual>0){physicalPosition+=actual;Diagnostics.physicalRead(actual)};actual
+                }
+                if(n>0){if(l.isDownloadingCompleted&&!taggedComplete){taggedComplete=true;track?.let{Downloads.tags(it,f)}};return delivered(n)}
             }catch(_:IOException){}
-            runCatching{handle?.close()};handle=null;state=null;path=null
+            invalidateHandle();state=null
         }
         throw IOException("TDLib audio path changed while reading")
     }
-    override fun close(){runCatching{handle?.close()};handle=null;path=null;state=null;track=null;uri=null;if(id!=-1)Downloads.unpin(id);id=-1;if(started){started=false;transferEnded()}}
+    override fun close(){invalidateHandle();ahead=null;state=null;track=null;uri=null;if(id!=-1)Downloads.unpin(id);id=-1;if(started){started=false;transferEnded()}}
+
 }
 @UnstableApi
 class PlaybackService:MediaLibraryService(){

@@ -28,11 +28,16 @@ object Telegram {
     @Volatile var auth:TdApi.AuthorizationState?=null; private set
     @Volatile var authError:String?=null; private set
     @Volatile private var connectionState:TdApi.ConnectionState?=null
+    fun isConnected()=isReady()&&connectionState is TdApi.ConnectionStateReady
     fun debugConnectionState()="${connectionState?.javaClass?.simpleName?:"unknown"} / ${lastNetwork?.transport?:"unknown"}"
     private val listeners=CopyOnWriteArrayList<()->Unit>()
     fun observe(listener:()->Unit){listeners.add(listener)}
     fun remove(listener:()->Unit){listeners.remove(listener)}
     private fun notifyAuth(){listeners.forEach{it()}}
+    private val gapListeners=CopyOnWriteArrayList<(Long)->Unit>()
+    fun observeGap(listener:(Long)->Unit){gapListeners.add(listener)}
+    fun removeGap(listener:(Long)->Unit){gapListeners.remove(listener)}
+    private fun notifyGap(chat:Long){gapListeners.forEach{it(chat)}}
     private val networkHandler by lazy{Handler(Looper.getMainLooper())}
     private var connectivity:ConnectivityManager?=null
     private var networkCallback:ConnectivityManager.NetworkCallback?=null
@@ -85,7 +90,8 @@ object Telegram {
         Client.execute(TdApi.SetLogVerbosityLevel(0));auth=null;authError=null;connectionState=null;watchNetwork(app)
         val client=Client.create({obj->
             LiveIndex.accept(obj)
-            if(obj is TdApi.UpdateConnectionState){connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName)}
+            if(obj is TdApi.UpdateChatLastMessage && obj.lastMessage==null && accountId!=0L) notifyGap(obj.chatId)
+            if(obj is TdApi.UpdateConnectionState){val was=isConnected();connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName);if(was!=isConnected())notifyAuth()}
             if(obj is TdApi.UpdateFile&&Diagnostics.enabled)Diagnostics.file(obj.file)
             if(obj is TdApi.UpdateAuthorizationState){
                 auth=obj.authorizationState;authError=null

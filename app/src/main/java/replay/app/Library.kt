@@ -20,6 +20,7 @@ data class Track(val account: Long, val chat: Long, val message: Long, val topic
                  val title: String, val artist: String, val album: String, val name: String, val duration: Int,
                  val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "") {
     val key get() = "$account/$chat/$message"
+    val formatLabel get() = AudioFormatLabel.of(name,mime)
     fun item(): MediaItem = MediaItem.Builder().setMediaId(key).setUri("replay://track/$key")
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).setIsPlayable(true).setIsBrowsable(false).apply { ArtCache.find(this@Track)?.let { setArtworkUri(Uri.fromFile(it)) } }.build()).build()
 }
@@ -29,7 +30,7 @@ object Library {
     fun init(c: Context) {
         app = c.applicationContext
         helper = object : SQLiteOpenHelper(app,"library.db",null,1) {
-            
+
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL("CREATE TABLE sources(account INTEGER, chat INTEGER, name TEXT, checkpoint INTEGER DEFAULT 0, cursor INTEGER DEFAULT 0, high INTEGER DEFAULT 0, PRIMARY KEY(account,chat))")
                 db.execSQL("CREATE TABLE tracks(account INTEGER, chat INTEGER, message INTEGER, topic INTEGER, playlist TEXT, title TEXT, artist TEXT, album TEXT, name TEXT, duration INTEGER, mime TEXT, size INTEGER, fileId INTEGER, uniqueId TEXT, lyrics TEXT DEFAULT '', PRIMARY KEY(account,chat,message))")
@@ -50,6 +51,7 @@ object Library {
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
     }
+    fun resetCheckpoints(account:Long){db.execSQL("UPDATE sources SET checkpoint=0,cursor=0,high=0 WHERE account=?",arrayOf(account))}
     fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) { for((id,name) in topics) db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(name,account,chat,id)) }
     fun isSelected(account: Long, chat: Long) = db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=?",arrayOf("$account","$chat")).use { it.moveToFirst() }
     fun tracks(account: Long, query: String = "", playlist: Pair<Long,Long>? = null): List<Track> {
@@ -119,35 +121,73 @@ fun trackFrom(account:Long,m:TdApi.Message,source:Source,topics:Map<Long,String>
 object Indexer {
     val worker=Executors.newSingleThreadExecutor()
     @Volatile var busy=false; private set
+    @Volatile var lastStatus="idle"; private set
+    private val changes=java.util.concurrent.CopyOnWriteArrayList<()->Unit>()
+    fun observe(listener:()->Unit){changes.add(listener)}
+    fun remove(listener:()->Unit){changes.remove(listener)}
+    fun changed(){changes.forEach{runCatching{it()}}}
     val names=java.util.concurrent.ConcurrentHashMap<Pair<Long,Long>,Map<Long,String>>()
-    fun sync(progress:(String)->Unit,done:()->Unit) {
-        if(busy)return; busy=true
-        worker.execute { try { val account=Telegram.accountId; require(account!=0L)
-            for(s in Library.sources(account)) {
-                if(account!=Telegram.accountId || !Telegram.isReady())throw IOException("Session changed")
-                val topics=runCatching { Telegram.topics(s.chat).associate { it.id to it.name } }.getOrDefault(names[account to s.chat].orEmpty()); names[account to s.chat]=topics; Library.updateTopics(account,s.chat,topics)
-                var cursor=s.cursor; var high=s.high; var count=0
-                while(true) {
-                    if(!Library.isSelected(account,s.chat)||account!=Telegram.accountId)break
-                    val page=Telegram.history(s.chat,null,cursor).filter { cursor==0L || it.id<cursor }
-                    if(page.isEmpty()) { Library.page(account,s,emptyList(),0,high,true); break }
-                    high=maxOf(high,page.maxOf{it.id}); val rows=page.filter{it.id>s.checkpoint}.mapNotNull{trackFrom(account,it,s,topics)}
-                    count+=rows.size; val next=page.minOf{it.id}; val finished=next<=s.checkpoint
-                    Library.page(account,s,rows,next,high,finished); progress("${s.name}: $count new audio files")
-                    if(finished)break; cursor=next
+    @Synchronized fun sync(verify:Boolean,progress:(String)->Unit,done:(Boolean)->Unit):Boolean {
+        if(busy||!Telegram.isConnected()||Telegram.accountId==0L)return false
+        busy=true;val account=Telegram.accountId
+        worker.execute {
+            var success=false;val started=android.os.SystemClock.elapsedRealtime();var pages=0;var total=0
+            fun checkSession(){if(account!=Telegram.accountId||!Telegram.isReady()||!Telegram.isConnected())throw IOException("Waiting for Telegram connection")}
+            fun report(message:String){lastStatus=message;progress(message)}
+            try {
+                checkSession()
+                if(verify)Library.resetCheckpoints(account)
+                report(if(verify)"Verifying library…" else "Synchronizing library…")
+                for(initial in Library.sources(account)) {
+                    checkSession()
+                    val topics=runCatching { Telegram.topics(initial.chat).associate { it.id to it.name } }.getOrDefault(names[account to initial.chat].orEmpty())
+                    names[account to initial.chat]=topics;Library.updateTopics(account,initial.chat,topics)
+                    // Finish any interrupted backfill, then scan from the head for messages added meanwhile.
+                    val passes=if(initial.cursor!=0L)2 else 1
+                    repeat(passes){
+                        val s=Library.sources(account).firstOrNull{it.chat==initial.chat}?:return@repeat
+                        var cursor=s.cursor;var high=s.high;var count=0
+                        while(Library.isSelected(account,s.chat)){
+                            checkSession()
+                            var raw=Telegram.history(s.chat,null,cursor);pages++
+                            var page=raw.filter{cursor==0L||it.id<cursor}
+                            // TDLib may return a short page or a temporarily repeated anchor.
+                            if(page.isEmpty()){
+                                repeat(2){if(page.isEmpty()){Thread.sleep(250);checkSession();raw=Telegram.history(s.chat,null,cursor);pages++;page=raw.filter{cursor==0L||it.id<cursor}}}
+                                checkSession()
+                                if(page.isEmpty()){
+                                    // A repeated anchor is not proof of end of history. Ask just before it.
+                                    if(cursor>0L&&raw.isNotEmpty()){
+                                        raw=Telegram.history(s.chat,null,cursor-1);pages++;page=raw.filter{it.id<cursor}
+                                        if(page.isEmpty()&&raw.isNotEmpty())throw IOException("History cursor stalled; retrying")
+                                    }
+                                    if(page.isEmpty()){Library.page(account,s,emptyList(),0,high,true);break}
+                                }
+                            }
+                            checkSession()
+                            high=maxOf(high,page.maxOf{it.id});val rows=page.filter{it.id>s.checkpoint}.mapNotNull{trackFrom(account,it,s,topics)}
+                            count+=rows.size;total+=rows.size;val next=page.minOf{it.id};val finished=next<=s.checkpoint
+                            Library.page(account,s,rows,next,high,finished);if(rows.isNotEmpty())changed()
+                            report("${s.name}: $count audio files scanned")
+                            if(finished)break;cursor=next
+                        }
+                    }
                 }
-            }; progress("Library synchronized")
-        } catch(e:Exception){progress("Index paused: ${e.message}")} finally { busy=false;done() } }
+                checkSession();success=true;report("Library synchronized")
+            }catch(e:Exception){report("Index paused: ${e.message}")}
+            finally{Diagnostics.indexFinished(success,pages,total,android.os.SystemClock.elapsedRealtime()-started);busy=false;changed();done(success)}
+        };return true
     }
 }
+
 object LiveIndex {
     fun init() {}
     fun accept(update:TdApi.Object) {
         // TDLib callbacks must return immediately; serial executor keeps writes ordered with index pages.
         when(update) {
-            is TdApi.UpdateNewMessage -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val m=update.message; val s=Library.sources(a).firstOrNull{it.chat==m.chatId}?:return@runCatching; val topics=Indexer.names[a to s.chat].orEmpty(); trackFrom(a,m,s,topics)?.let(Library::put) } } }
-            is TdApi.UpdateMessageContent -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val s=Library.sources(a).firstOrNull{it.chat==update.chatId}?:return@runCatching; val m=Telegram.call(TdApi.GetMessage(update.chatId,update.messageId)) as TdApi.Message; val t=trackFrom(a,m,s,Indexer.names[a to s.chat].orEmpty()); if(t!=null)Library.put(t) else Library.remove(a,s.chat,update.messageId) } } }
-            is TdApi.UpdateDeleteMessages -> { if(!update.isPermanent)return; val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) update.messageIds.forEach { Library.remove(a,update.chatId,it) } } }
+            is TdApi.UpdateNewMessage -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val m=update.message; val s=Library.sources(a).firstOrNull{it.chat==m.chatId}?:return@runCatching; val topics=Indexer.names[a to s.chat].orEmpty(); trackFrom(a,m,s,topics)?.let{Library.put(it);Indexer.changed()} } } }
+            is TdApi.UpdateMessageContent -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val s=Library.sources(a).firstOrNull{it.chat==update.chatId}?:return@runCatching; val m=Telegram.call(TdApi.GetMessage(update.chatId,update.messageId)) as TdApi.Message; val t=trackFrom(a,m,s,Indexer.names[a to s.chat].orEmpty()); if(t!=null)Library.put(t) else Library.remove(a,s.chat,update.messageId);Indexer.changed() } } }
+            is TdApi.UpdateDeleteMessages -> { if(!update.isPermanent)return; val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId){update.messageIds.forEach { Library.remove(a,update.chatId,it) };Indexer.changed()} } }
         }
     }
 }

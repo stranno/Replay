@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 — library synchronization and audio reads
+
+- Wait for Telegram connection readiness; retry interrupted indexing and refresh the library during scans and live changes.
+- Full metadata-only history verification without clearing tracks or cached audio.
+- Format labels derived from original filename and MIME.
+- Bounded 64 KiB local read-ahead, sequential file access, and demand-driven range repositioning for non-sequential extractor reads.
+- Distinguish initial and latest opens, physical reads, filename, and library sync timing in DBG.
+
 ## 0.1.1 — updates and diagnostics
 
 - Automatic update checks on launch; Nightly/Stable channel selection and Android package installer.

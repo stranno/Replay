@@ -18,6 +18,16 @@ class SchemaTest(unittest.TestCase):
         self.db.execute('BEGIN');self.insert(1,2,3);self.db.execute('UPDATE sources SET cursor=?,high=? WHERE account=? AND chat=?',(3,5,1,2));self.db.rollback()
         self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources').fetchone(),(0,0,0))
         self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],0)
+    def test_verification_preserves_library_and_audio_cache(self):
+        self.db.execute('INSERT INTO sources(account,chat,name,checkpoint,cursor,high) VALUES(?,?,?,?,?,?)',(1,2,'Source',10,7,12))
+        self.db.execute('INSERT INTO sources(account,chat,name,checkpoint,cursor,high) VALUES(?,?,?,?,?,?)',(2,2,'Other',20,8,21))
+        self.insert(1,2,3)
+        self.db.execute('INSERT INTO cache VALUES(?,?,?,?)',(1,23,'one',1))
+        self.db.execute('UPDATE sources SET checkpoint=0,cursor=0,high=0 WHERE account=?',(1,))
+        self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources WHERE account=1').fetchone(),(0,0,0))
+        self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources WHERE account=2').fetchone(),(20,8,21))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],1)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM cache').fetchone()[0],1)
     def test_literal_search(self):
         self.insert(1,2,3)
         self.assertEqual(self.db.execute("SELECT count(*) FROM tracks WHERE title LIKE ? ESCAPE '\\'",('%100\\%%',)).fetchone()[0],1)
