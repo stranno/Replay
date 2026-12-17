@@ -1,0 +1,47 @@
+name: Replay Android build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4.0.3
+        with:
+          packages: platform-tools
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Configure signing
+        env:
+          KEYSTORE: ${{ secrets.REPLAY_KEYSTORE_B64 }}
+        run: |
+          echo "REPLAY_BUILD_CODE=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE" ]; then
+            umask 077
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/replay.jks"
+            echo "REPLAY_SIGNING_PATH=$RUNNER_TEMP/replay.jks" >> "$GITHUB_ENV"
+          fi
+      - run: gradle --no-daemon :app:assembleDebug
+        env:
+          REPLAY_API_ID: ${{ secrets.REPLAY_API_ID }}
+          REPLAY_API_HASH: ${{ secrets.REPLAY_API_HASH }}
+          REPLAY_KEYSTORE_PASSWORD: ${{ secrets.REPLAY_KEYSTORE_PASSWORD }}
+          REPLAY_KEY_ALIAS: ${{ secrets.REPLAY_KEY_ALIAS }}
+          REPLAY_KEY_PASSWORD: ${{ secrets.REPLAY_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/replay.jks"

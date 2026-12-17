@@ -1,0 +1,195 @@
+package replay.app
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.SessionError
+import com.google.common.collect.ImmutableList
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import org.drinkless.tdlib.TdApi
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.Executors
+
+/** TDLib owns the only audio copy. All deletions use its API, never unlink paths manually. */
+object Downloads {
+    private val lock=Any()
+    private val pins=mutableMapOf<Int,Int>()
+    @Volatile private var protectedIds=emptySet<Int>()
+    private val metadataWorker=Executors.newSingleThreadExecutor()
+    private val tagged=mutableSetOf<String>()
+    fun resolve(t:Track):TdApi.File {
+        if(t.account!=Telegram.accountId || !Library.isSelected(t.account,t.chat))throw IOException("Source unavailable")
+        val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId)) as TdApi.File }.getOrNull()
+        if(cached!=null && t.unique.isNotEmpty() && cached.remote.uniqueId==t.unique)return cached
+        val msg=Telegram.call(TdApi.GetMessage(t.chat,t.message)) as TdApi.Message
+        return audioFile(msg) ?: throw IOException("Audio no longer available")
+    }
+    fun request(t:Track,priority:Int,pin:Boolean=false):TdApi.File = synchronized(lock) {
+        val f=resolve(t)
+        if(pin)pins[f.id]=(pins[f.id]?:0)+1
+        try {
+            Library.touch(t.account,f)
+            if(f.local.isDownloadingCompleted) { tags(t,f); f }
+            else Telegram.call(TdApi.DownloadFile(f.id,priority,0,0,false)) as TdApi.File
+        } catch(e:Exception) { if(pin)unpin(f.id);throw e }
+    }
+    fun unpin(id:Int) = synchronized(lock) { val n=(pins[id]?:0)-1; if(n<=0)pins.remove(id) else pins[id]=n; Unit }
+    fun tags(t:Track,f:TdApi.File) {
+        if(!f.local.isDownloadingCompleted || f.local.path.isNullOrBlank())return
+        // Read basic embedded tags once per process; no duplicate audio copy.
+        synchronized(tagged) { if(!tagged.add(t.key+"/"+f.remote.uniqueId))return }
+        metadataWorker.execute { val r=MediaMetadataRetriever(); try {
+            r.setDataSource(f.local.path)
+            r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
+            Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null)
+        } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} } finally { runCatching{r.release()} } }
+    }
+    fun protect(ids:Set<Int>) { synchronized(lock){protectedIds=ids} }
+    fun trim(limit:Long) = synchronized(lock) {
+        val account=Telegram.accountId;if(account==0L)return@synchronized
+        val files=Library.cached(account).mapNotNull{c ->
+            val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:return@mapNotNull null
+            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique){Library.uncache(account,c.id);null}else f
+        }
+        var total=files.sumOf{it.local.downloadedSize}
+        for(f in files){if(total<=limit)break;if(f.id in pins||f.id in protectedIds)continue
+            if(!f.local.canBeDeleted)continue
+            val ok=runCatching { Telegram.call(TdApi.CancelDownloadFile(f.id,false)); Telegram.call(TdApi.DeleteFile(f.id)) }.isSuccess
+            if(ok){total-=f.local.downloadedSize;Library.uncache(account,f.id)}
+        }
+    }
+}
+@UnstableApi
+class AudioSource : BaseDataSource(true) {
+    private var uri:Uri?=null;private var id=-1;private var position=0L;private var remaining=0L
+    private var handle:RandomAccessFile?=null;private var path:String?=null;private var started=false;private var track:Track?=null
+    private var lastRequest=0L;private var state:TdApi.File?=null
+    override fun getUri():Uri?=uri
+    override fun open(spec:DataSpec):Long {
+        transferInitializing(spec);uri=spec.uri
+        try {
+            if(uri?.scheme!="replay"||uri?.host!="track")throw IOException("Unsupported URI")
+            val t=Library.track(uri!!.pathSegments.joinToString("/"))?:throw IOException("Track not in selected library")
+            track=t;val f=Downloads.request(t,32,true);id=f.id;state=f;position=spec.position
+            val size=if(f.size>0)f.size else t.size
+            if(size<=0||position>size)throw IOException("Unknown or invalid file size")
+            remaining=if(spec.length==C.LENGTH_UNSET.toLong())size-position else minOf(size-position,spec.length)
+            if(Library.prefs().getBoolean("complete",false))waitForBytes(true)
+            transferStarted(spec);started=true;return remaining
+        } catch(e:Exception){close();throw IOException("Cannot open audio: ${e.message}",e)}
+    }
+    private fun available(f:TdApi.File):Long {val l=f.local;return if(l.path.isNullOrBlank())0 else if(l.isDownloadingCompleted)remaining else if(position>=l.downloadOffset && position-l.downloadOffset<l.downloadedPrefixSize)l.downloadedPrefixSize-(position-l.downloadOffset) else 0}
+    private fun waitForBytes(complete:Boolean=false):TdApi.File {
+        val deadline=System.nanoTime()+90_000_000_000L
+        while(true){
+            if(Thread.currentThread().isInterrupted)throw IOException("Cancelled")
+            val old=state;if(old!=null && (if(complete)old.local.isDownloadingCompleted else available(old)>0))return old
+            val f=Telegram.call(TdApi.GetFile(id)) as TdApi.File;state=f
+            if(if(complete)f.local.isDownloadingCompleted else available(f)>0)return f
+            if(System.nanoTime()>=deadline)throw IOException("Waiting for Telegram audio timed out")
+            val now=System.nanoTime()
+            if(!f.local.isDownloadingActive && now-lastRequest>2_000_000_000L){lastRequest=now;state=Telegram.call(TdApi.DownloadFile(id,32,0,0,false)) as TdApi.File}
+            try{Thread.sleep(100)}catch(e:InterruptedException){Thread.currentThread().interrupt();throw IOException("Cancelled",e)}
+        }
+    }
+    override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
+        if(length==0)return 0;if(remaining<=0)return C.RESULT_END_OF_INPUT
+        repeat(3){
+            val f=waitForBytes();val l=f.local
+            try {
+                if(handle==null||path!=l.path){handle?.close();handle=RandomAccessFile(l.path,"r");path=l.path}
+                val h=handle!!;h.seek(position);val n=h.read(buffer,offset,minOf(length.toLong(),remaining,available(f)).toInt())
+                if(n>0){position+=n;remaining-=n;bytesTransferred(n);if(l.isDownloadingCompleted)track?.let{Downloads.tags(it,f)};return n}
+            }catch(_:IOException){}
+            runCatching{handle?.close()};handle=null;state=null;path=null
+        }
+        throw IOException("TDLib audio path changed while reading")
+    }
+    override fun close(){runCatching{handle?.close()};handle=null;path=null;state=null;track=null;uri=null;if(id!=-1)Downloads.unpin(id);id=-1;if(started){started=false;transferEnded()}}
+}
+@UnstableApi
+class PlaybackService:MediaLibraryService(){
+    private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
+    private val handler=Handler(Looper.getMainLooper());private val worker=Executors.newSingleThreadExecutor()
+    private var lastPlan="";private var lastPlanAt=0L;private var planning=false;@Volatile private var epoch=0L
+    private val tick=object:Runnable{override fun run(){plan();handler.postDelayed(this,5000)}}
+    override fun onCreate(){super.onCreate()
+        player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
+        player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
+        player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_LOCAL)
+        val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session=MediaLibrarySession.Builder(this,player,object:MediaLibrarySession.Callback{
+            private fun folder(id:String,title:String)=MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false).build()).build()
+            override fun onGetLibraryRoot(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,params:LibraryParams?):ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(folder("root","Replay"),params))
+            override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                val account=Telegram.accountId;val size=pageSize.coerceIn(1,500);val start=(page.toLong().coerceAtLeast(0)*pageSize.toLong().coerceAtLeast(1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val children=when {
+                    account==0L -> emptyList()
+                    parentId=="root" -> (listOf(folder("all","All songs"))+Library.playlists(account).map{folder("topic/${it.chat}/${it.topic}",it.name)}).drop(start).take(size)
+                    parentId=="all" -> Library.browse(account,null,start,size).map{it.item()}
+                    parentId.startsWith("topic/") -> {val parts=parentId.split('/');val chat=parts.getOrNull(1)?.toLongOrNull();val topic=parts.getOrNull(2)?.toLongOrNull();if(chat!=null&&topic!=null)Library.browse(account,chat to topic,start,size).map{it.item()}else emptyList()}
+                    else -> emptyList()
+                }
+                return Futures.immediateFuture(LibraryResult.ofItemList(children,params))
+            }
+            override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> {
+                val item=Library.track(mediaId)?.item() ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                return Futures.immediateFuture(LibraryResult.ofItem(item,null))
+            }
+            override fun onAddMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> {
+                val result=mediaItems.mapNotNull { Library.track(it.mediaId)?.item() }
+                return if(result.size==mediaItems.size)Futures.immediateFuture(result) else Futures.immediateFailedFuture(IllegalArgumentException("Unknown Replay media item"))
+            }
+        }).setSessionActivity(intent).build()
+        player.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)){lastPlan="";plan()}}})
+        handler.post(tick)
+    }
+    override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? = if(controllerInfo.packageName==packageName||controllerInfo.isTrusted)session else null
+    private fun plan(){
+        if(player.mediaItemCount==0||!Telegram.isReady()||planning)return
+        val current=player.currentMediaItem ?: return
+        val maxSeconds=Library.prefs().getInt("prefetch",900)
+        val limit=Library.prefs().getInt("cacheMiB",512)*1048576L
+        val list=mutableListOf(current.mediaId);var i=player.currentMediaItemIndex;var seconds=0
+        val timeline=player.currentTimeline;val visited=mutableSetOf(i)
+        while(seconds<maxSeconds && list.size<40){
+            i=timeline.getNextWindowIndex(i,if(player.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else player.repeatMode,player.shuffleModeEnabled)
+            if(i==C.INDEX_UNSET||!visited.add(i)||i>=player.mediaItemCount)break
+            val key=player.getMediaItemAt(i).mediaId;list.add(key);seconds+=(Library.track(key)?.duration?.takeIf{it>0}?:240)
+        }
+        val key=list.joinToString("|")+"/$limit"; if(key==lastPlan&&android.os.SystemClock.elapsedRealtime()-lastPlanAt<20000)return;lastPlan=key;lastPlanAt=android.os.SystemClock.elapsedRealtime();planning=true;val generation=++epoch
+        worker.execute{try{
+            val ids=mutableSetOf<Int>();var bytes=0L
+            for((index,k) in list.withIndex()){
+                if(generation!=epoch)return@execute
+                val t=Library.track(k)?:continue
+                if(index>0&&bytes+t.size>limit)break
+                // Current download belongs to AudioSource; do not lower its priority.
+                val f=if(index==0)Downloads.resolve(t) else Downloads.request(t,(24-index).coerceAtLeast(1))
+                ids.add(f.id);bytes+=maxOf(f.size,t.size)
+            }
+            if(generation==epoch){Downloads.protect(ids);Downloads.trim(limit)}
+        }catch(_:Exception){handler.post{if(generation==epoch)lastPlan=""}}finally{handler.post{planning=false}}}
+    }
+    override fun onDestroy(){handler.removeCallbacksAndMessages(null);epoch++;worker.shutdownNow();session.release();player.release();Downloads.protect(emptySet());super.onDestroy()}
+}

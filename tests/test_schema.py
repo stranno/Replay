@@ -1,0 +1,27 @@
+"""Host-side validation of SQL used in Library.kt; not an Android test."""
+import pathlib, sqlite3, re, unittest
+SOURCE=(pathlib.Path(__file__).resolve().parents[1]/'app/src/main/java/replay/app/Library.kt').read_text(encoding='utf-8')
+SQL=re.findall(r'db\.execSQL\("(CREATE [^"]+)"\)', SOURCE)
+class SchemaTest(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        for statement in SQL: self.db.execute(statement)
+    def insert(self, account, chat, message, topic=1):
+        self.db.execute('INSERT INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(account,chat,message,topic,'Playlist','100% Test','Artist','Album','test.flac',240,'audio/flac',1000,1,'file'))
+    def test_scoped_ids(self):
+        self.insert(1,2,3);self.insert(1,4,3);self.insert(2,2,3)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks WHERE account=?',(1,)).fetchone()[0],2)
+        with self.assertRaises(sqlite3.IntegrityError): self.insert(1,2,3)
+    def test_checkpoint_transaction(self):
+        self.db.execute('INSERT INTO sources(account,chat,name) VALUES(?,?,?)',(1,2,'Source'))
+        self.db.commit()
+        self.db.execute('BEGIN');self.insert(1,2,3);self.db.execute('UPDATE sources SET cursor=?,high=? WHERE account=? AND chat=?',(3,5,1,2));self.db.rollback()
+        self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources').fetchone(),(0,0,0))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],0)
+    def test_literal_search(self):
+        self.insert(1,2,3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM tracks WHERE title LIKE ? ESCAPE '\\'",('%100\\%%',)).fetchone()[0],1)
+    def test_cache_scoping(self):
+        self.db.execute('INSERT INTO cache VALUES(?,?,?,?)',(1,23,'one',1));self.db.execute('INSERT INTO cache VALUES(?,?,?,?)',(2,23,'two',2))
+        self.assertEqual(self.db.execute('SELECT uniqueId FROM cache WHERE account=? AND fileId=?',(1,23)).fetchone()[0],'one')
+if __name__=='__main__':unittest.main()
