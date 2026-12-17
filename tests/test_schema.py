@@ -34,4 +34,13 @@ class SchemaTest(unittest.TestCase):
     def test_cache_scoping(self):
         self.db.execute('INSERT INTO cache VALUES(?,?,?,?)',(1,23,'one',1));self.db.execute('INSERT INTO cache VALUES(?,?,?,?)',(2,23,'two',2))
         self.assertEqual(self.db.execute('SELECT uniqueId FROM cache WHERE account=? AND fileId=?',(1,23)).fetchone()[0],'one')
+    def test_audio_cache_cleanup_preserves_index_and_unverified_rows(self):
+        self.db.execute('INSERT INTO sources(account,chat,name,checkpoint,cursor,high) VALUES(?,?,?,?,?,?)',(1,2,'Source',10,7,12))
+        self.insert(1,2,3)
+        self.db.executemany('INSERT INTO cache VALUES(?,?,?,?)',[(1,23,'deleted',1),(1,24,'unverified',2),(2,23,'other-account',3)])
+        # Downloads.clearTracked uncaches only a verified file from the current account.
+        self.db.execute('DELETE FROM cache WHERE account=? AND fileId=?',(1,23))
+        self.assertEqual(self.db.execute('SELECT account,fileId,uniqueId FROM cache ORDER BY account,fileId').fetchall(),[(1,24,'unverified'),(2,23,'other-account')])
+        self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources WHERE account=1').fetchone(),(10,7,12))
+        self.assertEqual(self.db.execute('SELECT title,artist,album FROM tracks').fetchone(),('100% Test','Artist','Album'))
 if __name__=='__main__':unittest.main()

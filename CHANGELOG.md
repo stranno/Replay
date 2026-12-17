@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 — repeatable cold-start diagnostics
+
+- DBG: clear tracked audio downloads and reset statistics in one confirmed action. Stop the active queue, suspend new requests, wait for readers, cancel downloads, delete with TDLib and verify empty file state before removing cache records.
+- Report cleared, already cold and unverified files; retain failed records for retry. Keep the Telegram session, library, playlists, artwork and preferences.
+- Reset statistics directly from the live DBG panel. No change to normal buffering or prefetch policy.
+
 ## 0.1.3 — playback controls and event-driven streaming
 
 - Persistent native transport and seek bar with elapsed/total time, buffered progress, shuffle and repeat.

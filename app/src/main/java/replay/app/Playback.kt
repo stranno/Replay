@@ -29,10 +29,19 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** TDLib owns the only audio copy. All deletions use its API, never unlink paths manually. */
 object Downloads {
     private val lock=Any()
+    private val clearing=AtomicBoolean(false)
+    val isClearing: Boolean get()=clearing.get()
+    fun beginClear():Boolean=clearing.compareAndSet(false,true)
+    fun endClear(){clearing.set(false)}
+    data class ClearReport(val cleared:Int,val alreadyCold:Int,val failed:Int) {
+        fun summary()="$cleared cleared, $alreadyCold already empty, $failed not verified"
+    }
     private val pins=mutableMapOf<Int,Int>()
     @Volatile private var protectedIds=emptySet<Int>()
     private val metadataWorker=Executors.newSingleThreadExecutor()
@@ -45,6 +54,7 @@ object Downloads {
         return audioFile(msg) ?: throw IOException("Audio no longer available")
     }
     fun request(t:Track,priority:Int,pin:Boolean=false,position:Long=0L,completeMode:Boolean=false):TdApi.File = synchronized(lock) {
+        if(isClearing)throw IOException("Audio cache cleanup in progress")
         val started=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L
         val f=resolve(t)
         if(started!=0L){Diagnostics.resolved(Diagnostics.now()-started);Diagnostics.cacheAtResolve(f)}
@@ -61,15 +71,22 @@ object Downloads {
     fun tags(t:Track,f:TdApi.File) {
         if(!f.local.isDownloadingCompleted || f.local.path.isNullOrBlank())return
         // Read basic embedded tags once per process; no duplicate audio copy.
-        synchronized(tagged) { if(!tagged.add(t.key+"/"+f.remote.uniqueId))return }
-        metadataWorker.execute { val r=MediaMetadataRetriever(); try {
-            r.setDataSource(f.local.path)
-            r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
-            Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null)
-        } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} } finally { runCatching{r.release()} } }
+        synchronized(tagged) {
+            if(isClearing||!tagged.add(t.key+"/"+f.remote.uniqueId))return
+            metadataWorker.execute {
+                val r=MediaMetadataRetriever()
+                try {
+                    r.setDataSource(f.local.path)
+                    r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
+                    Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null)
+                } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} }
+                finally { runCatching{r.release()} }
+            }
+        }
     }
     fun protect(ids:Set<Int>) { synchronized(lock){protectedIds=ids} }
     fun trim(limit:Long) = synchronized(lock) {
+        if(isClearing)return@synchronized
         val account=Telegram.accountId;if(account==0L)return@synchronized
         val files=Library.cached(account).mapNotNull{c ->
             val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:return@mapNotNull null
@@ -84,6 +101,81 @@ object Downloads {
         }
         Diagnostics.cache(total,count)
     }
+    // Run only on the service worker after its pending prefetch task, with new requests gated.
+    // Wait for Media3 and metadata readers to release local files before deleting through TDLib.
+    fun clearTracked(account:Long):ClearReport {
+        check(isClearing)
+        fun checkAccount(){
+            if(account==0L||account!=Telegram.accountId||!Telegram.isReady())throw IOException("Telegram account unavailable")
+            if(Thread.currentThread().isInterrupted)throw IOException("Cache cleanup interrupted")
+        }
+        checkAccount()
+        val deadline=System.nanoTime()+15_000_000_000L
+        while(!synchronized(lock){pins.isEmpty()}){
+            checkAccount()
+            if(System.nanoTime()>=deadline)throw IOException("Audio readers are still active; try again")
+            Thread.sleep(50)
+        }
+        // tags() schedules under the same lock and refuses new jobs during cleanup.
+        val barrier=synchronized(tagged){metadataWorker.submit(Runnable {})}
+        barrier.get(15,TimeUnit.SECONDS)
+        protect(emptySet())
+        val pending=mutableListOf<Pair<Library.Cached,Boolean>>()
+        var cleared=0;var alreadyCold=0;var failed=0
+        fun cold(f:TdApi.File)=!f.local.isDownloadingActive&&!f.local.isDownloadingCompleted&&f.local.downloadedSize==0L&&f.local.downloadedPrefixSize==0L
+        fun verified(c:Library.Cached):TdApi.File {
+            checkAccount()
+            val f=Telegram.call(TdApi.GetFile(c.id)) as TdApi.File
+            checkAccount()
+            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique)throw IOException("Audio file identity no longer matches")
+            return f
+        }
+        fun tolerateFileError(action:()->Unit){
+            try{action()}catch(e:Exception){
+                // Stop promptly for an unavailable session or a stalled TDLib request.
+                checkAccount()
+                if(e is TdRequestTimeout||e is InterruptedException)throw e
+                failed++
+            }
+        }
+        // Cancel every eligible pending download first; no prefetch may start during this pass.
+        for(c in Library.cached(account)){
+            tolerateFileError {
+                val f=verified(c)
+                val wasCold=cold(f)
+                Telegram.call(TdApi.CancelDownloadFile(f.id,false))
+                pending.add(c to wasCold)
+            }
+        }
+        // Delete only identified audio files, and remove their cache rows only after verification.
+        for((c,wasCold) in pending){
+            tolerateFileError {
+                var f=verified(c)
+                for(attempt in 0 until 3){
+                    if(!f.local.isDownloadingActive)break
+                    Thread.sleep(100)
+                    f=verified(c)
+                }
+                if(f.local.isDownloadingActive)throw IOException("Audio download is still active")
+                if(!cold(f)){
+                    if(!f.local.canBeDeleted)throw IOException("Audio file cannot be deleted")
+                    Telegram.call(TdApi.DeleteFile(f.id))
+                    f=verified(c)
+                    for(attempt in 0 until 3){
+                        if(cold(f))break
+                        Thread.sleep(100)
+                        f=verified(c)
+                    }
+                }
+                if(!cold(f))throw IOException("TDLib did not confirm an empty local file")
+                checkAccount()
+                Library.uncache(account,c.id)
+                if(wasCold)alreadyCold++ else cleared++
+            }
+        }
+        return ClearReport(cleared,alreadyCold,failed)
+    }
+
 }
 @UnstableApi
 class AudioSource : BaseDataSource(true) {
@@ -119,7 +211,7 @@ class AudioSource : BaseDataSource(true) {
         val deadline=System.nanoTime()+90_000_000_000L
         var debugWait=0L
         while(true){
-            if(Thread.currentThread().isInterrupted)throw IOException("Cancelled")
+            if(Thread.currentThread().isInterrupted||Downloads.isClearing)throw IOException("Cancelled")
             val old=state;if(old!=null && (if(complete)old.local.isDownloadingCompleted else available(old)>0)){if(debugWait!=0L)Diagnostics.waited(Diagnostics.now()-debugWait);return old}
             if(debugWait==0L&&Diagnostics.enabled)debugWait=Diagnostics.now()
             val ticket=wakeTicket;val generation=ticket?.snapshot()?:0L
@@ -145,6 +237,7 @@ class AudioSource : BaseDataSource(true) {
     }
     private fun invalidateHandle(){runCatching{handle?.close()};handle=null;path=null;physicalPosition=-1L;aheadSize=0}
     override fun read(buffer:ByteArray,offset:Int,length:Int):Int {
+        if(Downloads.isClearing)throw IOException("Audio cache cleanup in progress")
         if(length==0)return 0;if(remaining<=0)return C.RESULT_END_OF_INPUT
         if(aheadSize>0&&position>=aheadStart&&position-aheadStart<aheadSize){
             val start=(position-aheadStart).toInt();val n=minOf(length,aheadSize-start,remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
@@ -175,6 +268,12 @@ class AudioSource : BaseDataSource(true) {
 }
 @UnstableApi
 class PlaybackService:MediaLibraryService(){
+    companion object {
+        // Activity and MediaLibraryService share the main thread and application process.
+        private var active:PlaybackService?=null
+        fun clearAudioCache(done:(Result<Downloads.ClearReport>)->Unit):Boolean =
+            active?.startCacheClear(done)?:false
+    }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
     private val handler=Handler(Looper.getMainLooper());private val worker=Executors.newSingleThreadExecutor()
     private var lastPlan="";private var lastPlanAt=0L;private var planning=false;@Volatile private var epoch=0L
@@ -204,16 +303,53 @@ class PlaybackService:MediaLibraryService(){
                 return Futures.immediateFuture(LibraryResult.ofItem(item,null))
             }
             override fun onAddMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> {
+                if(Downloads.isClearing)return Futures.immediateFailedFuture(IllegalStateException("Audio cache cleanup in progress"))
                 val result=mediaItems.mapNotNull { Library.track(it.mediaId)?.item() }
                 return if(result.size==mediaItems.size)Futures.immediateFuture(result) else Futures.immediateFailedFuture(IllegalArgumentException("Unknown Replay media item"))
             }
         }).setSessionActivity(intent).build()
-        player.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)){lastPlan="";plan()}}})
+        player.addListener(object:Player.Listener{
+            override fun onEvents(player:Player,events:Player.Events){
+                if(Downloads.isClearing){
+                    if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
+                    return
+                }
+                if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)){lastPlan="";plan()}
+            }
+        })
+        active=this
         handler.post(tick)
+    }
+    private fun startCacheClear(done:(Result<Downloads.ClearReport>)->Unit):Boolean {
+        val account=Telegram.accountId
+        if(account==0L||!Telegram.isReady()||!Downloads.beginClear())return false
+        // Stop playback and discard the active queue so no background request repopulates it.
+        // The library, playlist definitions, repeat/shuffle and prefetch preferences are untouched.
+        epoch++;lastPlan=""
+        try{
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+            worker.execute{
+                val result=runCatching{
+                    val report=Downloads.clearTracked(account)
+                    Diagnostics.reset()
+                    if(report.failed==0)Diagnostics.cache(0L,0)
+                    Diagnostics.event("Audio cache cleanup: "+report.summary())
+                    report
+                }
+                Downloads.endClear()
+                Handler(Looper.getMainLooper()).post{done(result)}
+            }
+        }catch(e:Exception){
+            Downloads.endClear()
+            Handler(Looper.getMainLooper()).post{done(Result.failure(e))}
+        }
+        return true
     }
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? = if(controllerInfo.packageName==packageName||controllerInfo.isTrusted)session else null
     private fun plan(){
-        if(player.mediaItemCount==0||!Telegram.isReady()||planning)return
+        if(Downloads.isClearing||player.mediaItemCount==0||!Telegram.isReady()||planning)return
         val current=player.currentMediaItem ?: return
         val maxSeconds=Library.prefs().getInt("prefetch",900)
         val limit=Library.prefs().getInt("cacheMiB",512)*1048576L
@@ -238,5 +374,11 @@ class PlaybackService:MediaLibraryService(){
             if(generation==epoch){Downloads.protect(ids);Diagnostics.plan(ids,ids.firstOrNull()?:-1);Downloads.trim(limit)}
         }catch(_:Exception){handler.post{if(generation==epoch)lastPlan=""}}finally{handler.post{planning=false}}}
     }
-    override fun onDestroy(){handler.removeCallbacksAndMessages(null);epoch++;worker.shutdownNow();session.release();player.release();Downloads.protect(emptySet());super.onDestroy()}
+    override fun onDestroy(){
+        if(active===this)active=null
+        handler.removeCallbacksAndMessages(null);epoch++
+        // A confirmed cleanup can finish even if Android destroys the playback service.
+        if(Downloads.isClearing)worker.shutdown() else worker.shutdownNow()
+        session.release();player.release();Downloads.protect(emptySet());super.onDestroy()
+    }
 }

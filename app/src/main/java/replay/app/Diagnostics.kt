@@ -56,6 +56,7 @@ object Diagnostics {
     fun now()=SystemClock.elapsedRealtime()
     fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
+    fun reset(){synchronized(lock){resetLocked()}}
     private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
@@ -141,15 +142,43 @@ object Diagnostics {
         }
     }
     fun menu(activity:Activity,player:()->Player?){
-        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics")){_,i->
-            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{synchronized(lock){resetLocked()};menu(activity,player)}}
+        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics","Clear audio cache + reset statistics")){_,i->
+            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{reset();menu(activity,player)};5->confirmCacheClear(activity)}
         }.setNegativeButton("Close",null).show()
+    }
+    private fun confirmCacheClear(activity:Activity){
+        AlertDialog.Builder(activity).setTitle("Clear audio cache?")
+            .setMessage("Playback will stop and the current queue will be cleared. Replay will cancel and remove tracked audio downloads through Telegram, then reset DBG. Your session, library, playlists and settings will be kept.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
+                val progress=AlertDialog.Builder(activity).setTitle("Clearing audio cache")
+                    .setMessage("Stopping downloads and verifying cached audio…").setCancelable(false).create()
+                progress.show()
+                val accepted=PlaybackService.clearAudioCache{result->
+                    if(!activity.isDestroyed&&!activity.isFinishing){
+                        progress.dismiss()
+                        val report=result.getOrNull()
+                        val title=when{report==null->"Cache cleanup incomplete";report.failed>0->"Cache cleanup partially complete";else->"Audio cache cleared"}
+                        val message=when{
+                            report==null->"Cleanup stopped: ${result.exceptionOrNull()?.message ?: "Unknown error"}. Some files may remain. Try again."
+                            report.failed>0->report.summary()+". DBG reset, but some files could not be verified. Check initial cache before measuring."
+                            else->report.summary()+". DBG reset. "+(if(enabled)"Select a song again to measure a cold start." else "Enable DBG before selecting a song.")
+                        }
+                        AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("OK",null).show()
+                    }
+                }
+                if(!accepted){
+                    progress.dismiss()
+                    AlertDialog.Builder(activity).setMessage("Telegram or the player is not ready, or another cleanup is running. Try again.").setPositiveButton("OK",null).show()
+                }
+            }.show()
     }
     private fun show(activity:Activity,player:()->Player?){
         val h=Handler(Looper.getMainLooper());val text=TextView(activity).apply{typeface=Typeface.MONOSPACE;textSize=12f;setTextColor(Color.WHITE);setPadding(16,12,16,12)}
         val scroll=ScrollView(activity).apply{addView(text)}
-        val dlg=AlertDialog.Builder(activity).setTitle("Replay / DBG").setView(scroll).setPositiveButton("Close",null).setNeutralButton("Copy report"){_,_->(activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))}.create()
+        val dlg=AlertDialog.Builder(activity).setTitle("Replay / DBG").setView(scroll).setPositiveButton("Close",null).setNegativeButton("Reset statistics",null).setNeutralButton("Copy report"){_,_->(activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))}.create()
         val tick=object:Runnable{override fun run(){if(!dlg.isShowing||activity.isDestroyed)return;text.text=snapshot(player());h.postDelayed(this,1500)}}
-        dlg.setOnDismissListener{h.removeCallbacks(tick)};dlg.show();h.post(tick)
+        dlg.setOnDismissListener{h.removeCallbacks(tick)};dlg.show()
+        dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{reset();text.text=snapshot(player())}
+        h.post(tick)
     }
 }

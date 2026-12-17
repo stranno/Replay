@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.1.1.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.1.4.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -31,7 +31,9 @@ Set the repository Actions **variables** `REPLAY_SIGNING_CERT_SHA256` (certifica
 
 ### Diagnostics
 
-Open DBG from the header and enable it before starting a track. The live panel reports source timing, decoder/format, buffering, seek-to-ready, source read/wait counters, observed download progress and prefetch completion, last cache scan, process CPU/PSS and latency percentiles. Copy or share the report including up to 300 timestamped events; latency distributions retain up to 256 samples per metric. No log is written to disk and no chat titles, IDs, filenames, URLs or credentials are exported. Measurements reflect local TDLib data availability, not internal Telegram server timing; audio advancing is an AudioSink callback, not acoustic latency. Prefetch counts reflect observed file state, not exact offline autonomy. DBG is off by default; enabling it mid-track may leave startup metrics unavailable until the next transition.
+Open DBG from the header and enable it before starting a track. The live panel reports source timing, decoder/format, buffering, seek-to-ready, source read/wait counters, observed download progress and prefetch completion, last cache scan, process CPU/PSS and latency percentiles. Copy or share the report including up to 300 timestamped events; latency distributions retain up to 256 samples per metric. No log is written to disk. The original audio filename is included, but local paths, chat titles, IDs, URLs and credentials are not exported. Measurements reflect local TDLib data availability, not internal Telegram server timing; audio advancing is an AudioSink callback, not acoustic latency. Prefetch counts reflect observed file state, not exact offline autonomy. DBG is off by default; enabling it mid-track may leave startup metrics unavailable until the next transition.
+
+For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + reset statistics** in the DBG menu. Confirm stopping playback and clearing the active queue. Replay cancels tracked downloads, waits for local readers, deletes only verified audio files through TDLib and checks their local state. The result distinguishes cleared, already empty and unverified files. It does not erase the Telegram session, indexed library, playlists, artwork or playback preferences. Choose the same song again and verify `initial cache: cold`. If files were not verified, retry the cleanup. Reset statistics is also available individually, including from the live panel; it does not clear audio.
 
 ## First device test
 
