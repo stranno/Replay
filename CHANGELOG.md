@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 — adaptive playback-first prefetch
+
+- Wait for actual playback progress and 15 seconds of buffered audio (or a fully buffered shorter tail) before starting one speculative download. Suspend it below 7.5 seconds, on buffering, seeking, track changes or pause; resume when safe.
+- Keep partially downloaded audio, never cancel a pinned Media3 source, and retire obsolete non-pinned demand downloads. Preserve prefetch duration and cache preferences.
+- DBG: report prefetch gate, target, request and suspension counters. Move periodic cache scanning outside the playback request lock and defer it until the buffer is safe.
+
 ## 0.1.4 — repeatable cold-start diagnostics
 
 - DBG: clear tracked audio downloads and reset statistics in one confirmed action. Stop the active queue, suspend new requests, wait for readers, cancel downloads, delete with TDLib and verify empty file state before removing cache records.

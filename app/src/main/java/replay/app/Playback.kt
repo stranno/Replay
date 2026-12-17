@@ -43,6 +43,12 @@ object Downloads {
         fun summary()="$cleared cleared, $alreadyCold already empty, $failed not verified"
     }
     private val pins=mutableMapOf<Int,Int>()
+    private data class Transfer(val account:Long,val key:String,val id:Int,val requestedAt:Long)
+    @Volatile private var prefetch:Transfer?=null
+    @Volatile private var urgentCancelId:Int?=null
+    private val demand=mutableMapOf<Int,Transfer>()
+    @Volatile private var allowPrefetch=false
+    fun setPrefetchAllowed(allowed:Boolean){allowPrefetch=allowed}
     @Volatile private var protectedIds=emptySet<Int>()
     private val metadataWorker=Executors.newSingleThreadExecutor()
     private val tagged=mutableSetOf<String>()
@@ -60,12 +66,104 @@ object Downloads {
         if(started!=0L){Diagnostics.resolved(Diagnostics.now()-started);Diagnostics.cacheAtResolve(f)}
         // Do not let a lower-priority prefetch reposition an active playback download.
         if(!pin&&f.id in pins)return@synchronized f
-        if(pin)pins[f.id]=(pins[f.id]?:0)+1
+        if(pin){
+            // A Media3 source takes ownership of this download. Never cancel a pinned file.
+            if(prefetch?.id==f.id){prefetch=null;urgentCancelId=null}
+            else if(!allowPrefetch||position>0){requestUrgentCancelLocked(t.key)}
+            pins[f.id]=(pins[f.id]?:0)+1
+            demand[f.id]=Transfer(t.account,t.key,f.id,System.nanoTime())
+        }
         try {
             Library.touch(t.account,f)
             if(f.local.isDownloadingCompleted) { tags(t,f); f }
             else {val requestAt=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L;val offset=if(pin)ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode) else 0L;val result=Telegram.call(TdApi.DownloadFile(f.id,priority,offset,0,false)) as TdApi.File;if(pin&&offset!=0L)Diagnostics.event("Range request at $offset");if(requestAt!=0L)Diagnostics.requested(Diagnostics.now()-requestAt);result}
         } catch(e:Exception) { if(pin)unpin(f.id);throw e }
+    }
+    // At most one explicit background download owns this slot. Cancel, not delete, to
+    // preserve any downloaded prefix and allow resumption when the buffer recovers.
+    // Send an urgent cancellation ahead of the foreground request without waiting for
+    // acknowledgement on the Media3 loader. The planner retains the slot and verifies
+    // cancellation before granting another speculative download.
+    private fun requestUrgentCancelLocked(currentKey:String?){
+        val old=prefetch?:return
+        if(old.account!=Telegram.accountId||old.id in pins||old.key==currentKey||urgentCancelId==old.id)return
+        runCatching{
+            Telegram.send(TdApi.CancelDownloadFile(old.id,false))
+            urgentCancelId=old.id
+            Diagnostics.event("Adaptive prefetch: urgent cancellation requested")
+        }
+    }
+    fun protectWaitingRead(currentKey:String?){
+        val old=prefetch
+        if(!allowPrefetch&&old!=null&&urgentCancelId!=old.id)synchronized(lock){if(!allowPrefetch)requestUrgentCancelLocked(currentKey);Unit}
+    }
+    private fun cancelPrefetchLocked(currentKey:String?):Boolean {
+        val old=prefetch?:return true
+        if(old.account!=Telegram.accountId){prefetch=null;urgentCancelId=null;return true}
+        if(old.id in pins||old.key==currentKey){
+            demand[old.id]=old;prefetch=null;urgentCancelId=null;return true
+        }
+        val cancelled=runCatching{Telegram.call(TdApi.CancelDownloadFile(old.id,false))}.isSuccess||
+            runCatching{(Telegram.call(TdApi.GetFile(old.id)) as TdApi.File).local.isDownloadingCompleted}.getOrDefault(false)
+        if(cancelled){
+            prefetch=null;urgentCancelId=null
+            Diagnostics.prefetchTransfer("suspended")
+        }else Diagnostics.prefetchTransfer("cancel pending")
+        return cancelled
+    }
+    fun suspendPrefetch(currentKey:String?,stillCurrent:()->Boolean){
+        synchronized(lock){if(stillCurrent())cancelPrefetchLocked(currentKey);Unit}
+    }
+    fun reconcilePrefetch(currentKey:String?,eligible:Set<String>,stillCurrent:()->Boolean){
+        synchronized(lock){
+            val old=prefetch
+            if(stillCurrent()&&old!=null&&(old.key==currentKey||old.key !in eligible))cancelPrefetchLocked(currentKey)
+            Unit
+        }
+    }
+    fun retireDemand(currentKey:String?,stillCurrent:()->Boolean)=synchronized(lock){
+        if(!stillCurrent())return@synchronized
+        for(old in demand.values.toList()){
+            if(!stillCurrent())break
+            if(old.account!=Telegram.accountId){demand.remove(old.id);continue}
+            if(old.key==currentKey||old.id in pins)continue
+            val stopped=runCatching{
+                val f=Telegram.call(TdApi.GetFile(old.id)) as TdApi.File
+                if(!f.local.isDownloadingCompleted)Telegram.call(TdApi.CancelDownloadFile(old.id,false))
+            }.isSuccess
+            if(stopped)demand.remove(old.id)
+        }
+    }
+    fun prefetchNext(t:Track,currentKey:String?,stillSafe:()->Boolean):TdApi.File? {
+        if(isClearing||!allowPrefetch||!stillSafe())return null
+        // Resolving a stale TDLib ID can fetch a message; do not hold the playback lock for it.
+        val f=resolve(t)
+        return synchronized(lock){
+            if(isClearing||!allowPrefetch||!stillSafe())return@synchronized null
+            if(f.local.isDownloadingCompleted){
+                if(prefetch?.id==f.id){prefetch=null;urgentCancelId=null}
+                Library.touch(t.account,f);tags(t,f)
+                return@synchronized f
+            }
+            if(f.id in pins){
+                if(prefetch?.id!=f.id)cancelPrefetchLocked(currentKey)
+                return@synchronized f
+            }
+            val old=prefetch
+            if(old!=null&&old.id!=f.id&&!cancelPrefetchLocked(currentKey))return@synchronized null
+            val now=System.nanoTime()
+            val active=prefetch
+            if(active!=null&&active.id==f.id&&(f.local.isDownloadingActive||now-active.requestedAt<3_000_000_000L))return@synchronized f
+            if(isClearing||!allowPrefetch||!stillSafe())return@synchronized null
+            Library.touch(t.account,f)
+            // Preserve a contiguous prefix. All speculative downloads request the full file.
+            // Register before sending so a timed-out request can still be cancelled.
+            prefetch=Transfer(t.account,t.key,f.id,now);urgentCancelId=null
+            val requested=Telegram.call(TdApi.DownloadFile(f.id,16,0,0,false)) as TdApi.File
+            Diagnostics.prefetchTransfer("started")
+            if(requested.local.isDownloadingCompleted){prefetch=null;urgentCancelId=null;tags(t,requested)}
+            requested
+        }
     }
     fun unpin(id:Int) = synchronized(lock) { val n=(pins[id]?:0)-1; if(n<=0)pins.remove(id) else pins[id]=n; Unit }
     fun tags(t:Track,f:TdApi.File) {
@@ -85,19 +183,27 @@ object Downloads {
         }
     }
     fun protect(ids:Set<Int>) { synchronized(lock){protectedIds=ids} }
-    fun trim(limit:Long) = synchronized(lock) {
-        if(isClearing)return@synchronized
-        val account=Telegram.accountId;if(account==0L)return@synchronized
-        val files=Library.cached(account).mapNotNull{c ->
-            val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:return@mapNotNull null
-            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique){Library.uncache(account,c.id);null}else f
+    fun trim(limit:Long,stillSafe:()->Boolean){
+        if(isClearing||!stillSafe())return
+        val account=Telegram.accountId;if(account==0L)return
+        val files=mutableListOf<TdApi.File>()
+        for(c in Library.cached(account)){
+            if(isClearing||!stillSafe()||account!=Telegram.accountId)return
+            val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:continue
+            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique){Library.uncache(account,c.id);continue}
+            files.add(f)
         }
         var total=files.sumOf{it.local.downloadedSize};var count=files.size
         if(Diagnostics.enabled)files.forEach{Diagnostics.file(it)}
-        for(f in files){if(total<=limit)break;if(f.id in pins||f.id in protectedIds)continue
-            if(!f.local.canBeDeleted)continue
-            val ok=runCatching { Telegram.call(TdApi.CancelDownloadFile(f.id,false)); Telegram.call(TdApi.DeleteFile(f.id)) }.isSuccess
-            if(ok){total-=f.local.downloadedSize;count--;Library.uncache(account,f.id)}
+        for(f in files){
+            if(total<=limit||isClearing||!stillSafe()||account!=Telegram.accountId)break
+            val ok=synchronized(lock){
+                if(isClearing||!stillSafe()||f.id in pins||f.id in demand||f.id in protectedIds||prefetch?.id==f.id||!f.local.canBeDeleted)return@synchronized false
+                val deleted=runCatching { Telegram.call(TdApi.CancelDownloadFile(f.id,false)); Telegram.call(TdApi.DeleteFile(f.id)) }.isSuccess
+                if(deleted)Library.uncache(account,f.id)
+                deleted
+            }
+            if(ok){total-=f.local.downloadedSize;count--}
         }
         Diagnostics.cache(total,count)
     }
@@ -170,6 +276,10 @@ object Downloads {
                 if(!cold(f))throw IOException("TDLib did not confirm an empty local file")
                 checkAccount()
                 Library.uncache(account,c.id)
+                synchronized(lock){
+                    if(prefetch?.id==c.id){prefetch=null;urgentCancelId=null}
+                    demand.remove(c.id)
+                }
                 if(wasCold)alreadyCold++ else cleared++
             }
         }
@@ -214,6 +324,7 @@ class AudioSource : BaseDataSource(true) {
             if(Thread.currentThread().isInterrupted||Downloads.isClearing)throw IOException("Cancelled")
             val old=state;if(old!=null && (if(complete)old.local.isDownloadingCompleted else available(old)>0)){if(debugWait!=0L)Diagnostics.waited(Diagnostics.now()-debugWait);return old}
             if(debugWait==0L&&Diagnostics.enabled)debugWait=Diagnostics.now()
+            Downloads.protectWaitingRead(track?.key)
             val ticket=wakeTicket;val generation=ticket?.snapshot()?:0L
             Diagnostics.waitQuery()
             val f=Telegram.call(TdApi.GetFile(id)) as TdApi.File;state=f
@@ -270,14 +381,27 @@ class AudioSource : BaseDataSource(true) {
 class PlaybackService:MediaLibraryService(){
     companion object {
         // Activity and MediaLibraryService share the main thread and application process.
-        private var active:PlaybackService?=null
+        @Volatile private var active:PlaybackService?=null
         fun clearAudioCache(done:(Result<Downloads.ClearReport>)->Unit):Boolean =
             active?.startCacheClear(done)?:false
     }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
     private val handler=Handler(Looper.getMainLooper());private val worker=Executors.newSingleThreadExecutor()
-    private var lastPlan="";private var lastPlanAt=0L;private var planning=false;@Volatile private var epoch=0L
-    private val tick=object:Runnable{override fun run(){plan();handler.postDelayed(this,5000)}}
+    private data class PlanSpec(val current:String?,val next:List<String>,val seconds:Int,val limit:Long)
+    private data class PlanRequest(val spec:PlanSpec,val gate:PrefetchPolicy.Gate,val trimSafe:Boolean)
+    @Volatile private var desired:PlanRequest?=null
+    private var destroyed=false
+    private var spec:PlanSpec?=null
+    private var gate=PrefetchPolicy.Gate.IDLE
+    private var advanced=false;private var startPosition=0L;private var playingSince=0L
+    private var planning=false;private var lastWorkerAt=0L
+    // Only the serial worker accesses these.
+    private var workerSpec:PlanSpec?=null
+    private var plannedTracks=emptyList<Track>()
+    private val ids=mutableMapOf<String,Int>()
+    private val completed=mutableSetOf<String>()
+    private var lastTrimAt=0L
+    private val tick=object:Runnable{override fun run(){plan();handler.postDelayed(this,500)}}
     override fun onCreate(){super.onCreate()
         player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
         Diagnostics.attach(player)
@@ -314,7 +438,11 @@ class PlaybackService:MediaLibraryService(){
                     if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
                     return
                 }
-                if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)){lastPlan="";plan()}
+                val reset=events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_POSITION_DISCONTINUITY)
+                val rebuild=reset||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)
+                if(reset||rebuild||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||events.contains(Player.EVENT_IS_PLAYING_CHANGED)){
+                    plan(rebuild,reset)
+                }
             }
         })
         active=this
@@ -325,7 +453,7 @@ class PlaybackService:MediaLibraryService(){
         if(account==0L||!Telegram.isReady()||!Downloads.beginClear())return false
         // Stop playback and discard the active queue so no background request repopulates it.
         // The library, playlist definitions, repeat/shuffle and prefetch preferences are untouched.
-        epoch++;lastPlan=""
+        desired=null;spec=null;gate=PrefetchPolicy.Gate.IDLE;Downloads.setPrefetchAllowed(false)
         try{
             player.pause()
             player.stop()
@@ -338,6 +466,7 @@ class PlaybackService:MediaLibraryService(){
                     Diagnostics.event("Audio cache cleanup: "+report.summary())
                     report
                 }
+                workerSpec=null;plannedTracks=emptyList();ids.clear();completed.clear();lastTrimAt=0
                 Downloads.endClear()
                 Handler(Looper.getMainLooper()).post{done(result)}
             }
@@ -348,37 +477,115 @@ class PlaybackService:MediaLibraryService(){
         return true
     }
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? = if(controllerInfo.packageName==packageName||controllerInfo.isTrusted)session else null
-    private fun plan(){
-        if(Downloads.isClearing||player.mediaItemCount==0||!Telegram.isReady()||planning)return
-        val current=player.currentMediaItem ?: return
+    private fun plan(rebuild:Boolean=false,reset:Boolean=false){
+        if(destroyed||Downloads.isClearing)return
+        val current=player.currentMediaItem?.mediaId
         val maxSeconds=Library.prefs().getInt("prefetch",900)
         val limit=Library.prefs().getInt("cacheMiB",512)*1048576L
-        val list=mutableListOf(current.mediaId);var i=player.currentMediaItemIndex;var seconds=0
-        val timeline=player.currentTimeline;val visited=mutableSetOf(i)
-        while(seconds<maxSeconds && list.size<40){
-            i=timeline.getNextWindowIndex(i,if(player.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else player.repeatMode,player.shuffleModeEnabled)
-            if(i==C.INDEX_UNSET||!visited.add(i)||i>=player.mediaItemCount)break
-            val key=player.getMediaItemAt(i).mediaId;list.add(key);seconds+=(Library.track(key)?.duration?.takeIf{it>0}?:240)
+        val ready=player.playbackState==Player.STATE_READY
+        val position=player.currentPosition
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(reset||spec?.current!=current||!ready||!player.isPlaying){
+            advanced=false;startPosition=position;playingSince=0L;gate=PrefetchPolicy.Gate.STARTING
+            Downloads.setPrefetchAllowed(false)
         }
-        val key=list.joinToString("|")+"/$limit"; if(key==lastPlan&&android.os.SystemClock.elapsedRealtime()-lastPlanAt<20000)return;lastPlan=key;lastPlanAt=android.os.SystemClock.elapsedRealtime();planning=true;val generation=++epoch
-        worker.execute{try{
-            val ids=mutableSetOf<Int>();var bytes=0L
-            for((index,k) in list.withIndex()){
-                if(generation!=epoch)return@execute
-                val t=Library.track(k)?:continue
-                if(index>0&&bytes+t.size>limit)break
-                // Current download belongs to AudioSource; do not lower its priority.
-                val f=if(index==0)Downloads.resolve(t) else Downloads.request(t,(24-index).coerceAtLeast(1))
-                ids.add(f.id);bytes+=maxOf(f.size,t.size)
+        // isPlaying alone can become true just before the audio sink actually advances.
+        // Observe progression over a short grace period, including after seek/resume.
+        if(ready&&player.isPlaying){
+            if(playingSince==0L)playingSince=now
+            if(now-playingSince>=250L&&position>startPosition+50L)advanced=true
+        }
+        if(rebuild||spec?.current!=current||spec?.seconds!=maxSeconds||spec?.limit!=limit||spec==null){
+            val next=mutableListOf<String>()
+            if(current!=null&&maxSeconds>0){
+                val timeline=player.currentTimeline;var i=player.currentMediaItemIndex;val visited=mutableSetOf(i)
+                while(next.size<39){
+                    i=timeline.getNextWindowIndex(i,if(player.repeatMode==Player.REPEAT_MODE_ONE)Player.REPEAT_MODE_OFF else player.repeatMode,player.shuffleModeEnabled)
+                    if(i==C.INDEX_UNSET||!visited.add(i)||i>=player.mediaItemCount)break
+                    next.add(player.getMediaItemAt(i).mediaId)
+                }
             }
-            if(generation==epoch){Downloads.protect(ids);Diagnostics.plan(ids,ids.firstOrNull()?:-1);Downloads.trim(limit)}
-        }catch(_:Exception){handler.post{if(generation==epoch)lastPlan=""}}finally{handler.post{planning=false}}}
+            spec=PlanSpec(current,next,maxSeconds,limit)
+        }
+        val buffered=(player.bufferedPosition-position).coerceAtLeast(0)
+        val duration=player.duration
+        val remaining=if(duration==C.TIME_UNSET||duration<0L)-1L else (duration-position).coerceAtLeast(0)
+        val connected=Telegram.isReady()
+        gate=PrefetchPolicy.decide(maxSeconds>0,current!=null&&connected,ready,player.isPlaying,advanced,gate==PrefetchPolicy.Gate.RUNNING,buffered,remaining)
+        val trimSafe=PrefetchPolicy.decide(true,current!=null&&connected,ready,player.isPlaying,advanced,false,buffered,remaining)==PrefetchPolicy.Gate.RUNNING
+        val request=PlanRequest(spec!!,gate,trimSafe)
+        val changed=desired!=request
+        if(changed)desired=request
+        Downloads.setPrefetchAllowed(gate==PrefetchPolicy.Gate.RUNNING)
+        Diagnostics.prefetchGate(gate.name,buffered,maxSeconds)
+        if(planning||(!changed&&now-lastWorkerAt<1000))return
+        val snapshot=desired?:return
+        planning=true;lastWorkerAt=now
+        worker.execute{
+            try{processPlan(snapshot)}
+            catch(_:Exception){/* next tick retries; playback never waits for the planner */}
+            finally{handler.post{planning=false;if(desired!==snapshot&&!Downloads.isClearing)plan()}}
+        }
+    }
+    private fun processPlan(request:PlanRequest){
+        fun current()=desired===request&&!Downloads.isClearing
+        fun safe()=current()&&request.gate==PrefetchPolicy.Gate.RUNNING
+        if(!current())return
+        val spec=request.spec
+        // Cancellation is urgent. Do it before any SQL, cache scan or speculative download.
+        if(!safe())Downloads.suspendPrefetch(spec.current,::current)
+        Downloads.retireDemand(spec.current,::current)
+        if(!current()||!Telegram.isReady())return
+        if(workerSpec!=spec){
+            val tracks=mutableListOf<Track>()
+            val head=spec.current?.let{Library.track(it)}
+            if(head!=null)tracks.add(head)
+            var bytes=head?.size?:0L;var seconds=0
+            if(head!=null)for(key in spec.next){
+                if(!current()||seconds>=spec.seconds)break
+                val t=Library.track(key)?:continue
+                if(t.size>spec.limit-bytes)break
+                tracks.add(t);bytes+=t.size;seconds+=t.duration.takeIf{it>0}?:240
+            }
+            if(!current())return
+            plannedTracks=tracks;ids.clear();tracks.forEach{ids[it.key]=it.fileId};completed.clear();workerSpec=spec
+        }
+        fun publish(){
+            if(!current())return
+            val protected=ids.values.toSet()
+            Downloads.protect(protected)
+            Diagnostics.plan(protected,spec.current?.let{ids[it]}?:-1)
+        }
+        publish()
+        if(safe()){
+            val upcoming=plannedTracks.drop(1)
+            Downloads.reconcilePrefetch(spec.current,upcoming.map{it.key}.toSet(),::safe)
+            for(t in upcoming){
+                if(!safe())break
+                if(t.key in completed)continue
+                val f=Downloads.prefetchNext(t,spec.current,::safe)?:break
+                ids[t.key]=f.id;publish();Diagnostics.file(f)
+                if(f.local.isDownloadingCompleted){completed.add(t.key);continue}
+                break // Never launch the next speculative download until this one completes.
+            }
+        }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(request.trimSafe&&current()&&now-lastTrimAt>=20_000L){
+            lastTrimAt=now
+            Downloads.trim(spec.limit){current()&&request.trimSafe}
+        }
     }
     override fun onDestroy(){
-        if(active===this)active=null
-        handler.removeCallbacksAndMessages(null);epoch++
-        // A confirmed cleanup can finish even if Android destroys the playback service.
-        if(Downloads.isClearing)worker.shutdown() else worker.shutdownNow()
-        session.release();player.release();Downloads.protect(emptySet());super.onDestroy()
+        destroyed=true
+        if(active===this){active=null;Downloads.setPrefetchAllowed(false)}
+        handler.removeCallbacksAndMessages(null)
+        desired=null
+        session.release();player.release()
+        // Let pending maintenance finish, but retire speculative work if the service is gone.
+        if(!Downloads.isClearing)worker.execute{
+            if(active==null){Downloads.suspendPrefetch(null){active==null};Downloads.retireDemand(null){active==null}}
+        }
+        worker.shutdown()
+        Downloads.protect(emptySet());super.onDestroy()
     }
 }

@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.1.4.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.1.5.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -8,7 +8,7 @@ Personal Telegram music library for Android. **Development build: 0.1.4.** Repla
 - User-selected source chats only. SQLite metadata index keyed by account, chat and message ID; paged, resumable initial scan and checkpoint-based incremental scan on launch / manual Sync.
 - Audio messages and recognized audio documents; topic playlists, search by title/artist/album/file name, sorting, queue, shuffle, repeat and basic seek controls.
 - Media3 `MediaLibraryService` with audio focus, media notification, screen-off playback, Bluetooth controls and standard Android media-session integration. Native Wear OS control is intended; Android Auto media browsing is experimental.
-- Progressive playback from TDLib's downloaded prefix, or optional wait-until-complete mode. Full-file downloads for subsequent queue items, prefetch target in minutes (default 15), audio cache target in MiB (default 512). TDLib owns the sole audio copy. Cache trimming uses TDLib APIs and protects active reads and the current prefetch plan.
+- Progressive playback from TDLib's downloaded prefix, or optional wait-until-complete mode. Adaptive full-file downloads for subsequent queue items, prefetch target in minutes (default 15), audio cache target in MiB (default 512). Playback gets exclusive access to Replay’s speculative download budget during startup, seek and buffering; after playback advances and the buffer reaches 15 s, the next track downloads one at a time. Prefetch suspends below 7.5 s, and resumes at 15 s (or when buffered to the end of a shorter track). A 0-minute target disables speculative downloads. TDLib owns the sole audio copy. Cache trimming uses TDLib APIs and protects active reads and the current prefetch plan.
 - Opportunistic embedded title/artist/album/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
 
 ## Build

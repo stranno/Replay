@@ -52,12 +52,14 @@ object Diagnostics {
     private var diskReads=0L;private var diskBytes=0L;private var diskSeeks=0L
     private var indexSummary="—"
     private var waitMode="—";private var waitQueries=0L;private var eventWakes=0L;private var fallbackWakes=0L;private var pollWakes=0L
+    private var prefetchGate="—";private var prefetchBufferMs=0L;private var prefetchTarget=0
+    private var prefetchStarts=0;private var prefetchSuspends=0;private var prefetchCancelFailures=0
     private data class FileState(val size:Long,val downloaded:Long,val prefix:Long,val offset:Long,val complete:Boolean,val at:Long,val speed:Double)
     fun now()=SystemClock.elapsedRealtime()
     fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
     fun reset(){synchronized(lock){resetLocked()}}
-    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
     private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
@@ -80,7 +82,21 @@ object Diagnostics {
     fun waited(ms:Long){if(enabled)synchronized(lock){if(enabled){waits++;waitMs+=ms;sampleLocked("Data wait",ms);if(ms>=100)eventLocked("Data wait: $ms ms")}}}
     private fun fileLocked(f:TdApi.File){val t=now();val old=files[f.id];val n=f.local.downloadedSize;val dt=if(old==null)0 else t-old.at;val speed=if(old!=null&&dt>=100&&n>=old.downloaded)(n-old.downloaded)*1000.0/dt else old?.speed?:0.0;files[f.id]=FileState(f.size,n,f.local.downloadedPrefixSize,f.local.downloadOffset,f.local.isDownloadingCompleted,t,speed)}
     fun file(f:TdApi.File){if(enabled)synchronized(lock){if(enabled&&(f.id==currentId||f.id in planned))fileLocked(f)}}
-    fun plan(ids:Set<Int>,current:Int){if(enabled)synchronized(lock){if(enabled){planned=ids;plannedCurrent=current;files.keys.retainAll(ids+currentId);eventLocked("Prefetch plan: ${ids.size} files including current")}}}
+    fun plan(ids:Set<Int>,current:Int){if(enabled)synchronized(lock){if(enabled&&(ids!=planned||current!=plannedCurrent)){planned=ids;plannedCurrent=current;files.keys.retainAll(ids+currentId);eventLocked("Prefetch plan: ${ids.size} files including current")}}}
+    fun prefetchGate(state:String,bufferedMs:Long,target:Int){if(enabled)synchronized(lock){
+        if(!enabled)return
+        if(prefetchGate!=state||prefetchTarget!=target)eventLocked("Adaptive prefetch: $state, buffer $bufferedMs ms, target ${target/60} min")
+        prefetchGate=state;prefetchBufferMs=bufferedMs;prefetchTarget=target
+    }}
+    fun prefetchTransfer(action:String){if(enabled)synchronized(lock){
+        if(!enabled)return
+        when(action){
+            "started"->prefetchStarts++
+            "suspended"->prefetchSuspends++
+            "cancel pending"->prefetchCancelFailures++
+        }
+        eventLocked("Adaptive prefetch transfer: $action")
+    }}
     fun cache(bytes:Long,count:Int){if(enabled)synchronized(lock){if(enabled){cacheBytes=bytes;cacheCount=count}}}
     fun network(state:String){if(enabled)synchronized(lock){if(enabled&&network!=state){network=state;eventLocked("TDLib connection: $state")}}}
     fun attach(player:ExoPlayer){
@@ -126,6 +142,8 @@ object Diagnostics {
                 appendLine("Wait GetFile calls: $waitQueries | event wakes: $eventWakes | fallback wakes: $fallbackWakes | poll wakes: $pollWakes")
                 appendLine("Source opens: complete $completeOpens / partial $partialOpens / cold $coldOpens")
                 appendLine("Prefetch completed (observed): $ready / ${next.size}")
+                appendLine("Adaptive prefetch: $prefetchGate | buffer ${prefetchBufferMs} ms | target ${prefetchTarget/60} min | max 1 background download")
+                appendLine("Prefetch requests: $prefetchStarts | suspended: $prefetchSuspends | cancel failures: $prefetchCancelFailures")
                 appendLine("Cache last scan: ${cacheBytes?.let{mib(it)}?:"—"} / ${Library.prefs().getInt("cacheMiB",512)} MiB | files: ${cacheCount?:"—"}")
                 appendLine("PSS: ${String.format(Locale.US,"%.1f",mem)} MiB | process CPU: ${usage?.let{String.format(Locale.US,"%.1f%%",it)}?:"—"} (one core=100%)")
                 appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
