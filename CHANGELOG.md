@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 — playback controls and event-driven streaming
+
+- Persistent native transport and seek bar with elapsed/total time, buffered progress, shuffle and repeat.
+- Rounded format badges beside song titles; long titles ellipsize without hiding the badge.
+- Event-driven TDLib wait notifications for active sources, with a 500 ms safety poll; optional legacy 100 ms polling.
+- DBG distinguishes event, fallback and legacy wakes and counts wait-loop GetFile queries.
+
 ## 0.1.2 — library synchronization and audio reads
 
 - Wait for Telegram connection readiness; retry interrupted indexing and refresh the library during scans and live changes.
