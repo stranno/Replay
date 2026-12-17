@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 — updates and diagnostics
+
+- Automatic update checks on launch; Nightly/Stable channel selection and Android package installer.
+- ABI-specific APKs, verified persistent signing, certificate pinning, release manifests with SHA-256 and size verification.
+- CI-configured Telegram API credentials take precedence over manually saved defaults; manual fallback for builds without credentials.
+- Opt-in live DBG panel, bounded events and latency percentiles, copy/share diagnostics; no changes to buffering or prefetch policy.
+
 ## 0.1.0 — initial development snapshot
 
 - Standalone Android app and independent TDLib session.
@@ -10,4 +17,4 @@
 - Experimental Android Auto browsing and standard media controls for Wear OS/Bluetooth.
 - GitHub Actions debug APK build; optional persistent signing.
 
-Not yet built or tested on an Android device.
+Initial build subsequently tested by the project owner on Android and Wear OS.

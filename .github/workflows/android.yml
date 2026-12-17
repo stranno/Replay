@@ -5,6 +5,9 @@ on:
     branches: [main, master]
 permissions:
   contents: read
+concurrency:
+  group: replay-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,15 +24,36 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Configure signing
+      - name: Test schema and update manifest
+        run: python3 -m unittest discover -s tests -v
+      - name: Configure build identity and signing
         env:
-          KEYSTORE: ${{ secrets.REPLAY_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.REPLAY_KEYSTORE_B64 }}
+          PUBLISH_NIGHTLY: ${{ vars.REPLAY_PUBLISH_NIGHTLY }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_CERT: ${{ vars.REPLAY_SIGNING_CERT_SHA256 }}
+          REPLAY_KEYSTORE_PASSWORD: ${{ secrets.REPLAY_KEYSTORE_PASSWORD }}
+          REPLAY_KEY_ALIAS: ${{ secrets.REPLAY_KEY_ALIAS }}
+          REPLAY_KEY_PASSWORD: ${{ secrets.REPLAY_KEY_PASSWORD }}
+          REPLAY_API_ID: ${{ secrets.REPLAY_API_ID }}
+          REPLAY_API_HASH: ${{ secrets.REPLAY_API_HASH }}
         run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
           echo "REPLAY_BUILD_CODE=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
-          if [ -n "$KEYSTORE" ]; then
+          echo "REPLAY_UPDATE_REPO=$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" && "$PUBLISH_NIGHTLY" == true ]]; then
+            for name in KEYSTORE_B64 EXPECTED_CERT REPLAY_API_ID REPLAY_API_HASH; do
+              [[ -n "${!name}" ]] || { echo "::error::$name is required for nightly publication"; exit 1; }
+            done
+          fi
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            test -n "$REPLAY_KEYSTORE_PASSWORD"
+            test -n "$REPLAY_KEY_ALIAS"
+            test -n "$REPLAY_KEY_PASSWORD"
             umask 077
-            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/replay.jks"
-            echo "REPLAY_SIGNING_PATH=$RUNNER_TEMP/replay.jks" >> "$GITHUB_ENV"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/replay-signing.jks"
+            echo "REPLAY_SIGNING_PATH=$RUNNER_TEMP/replay-signing.jks" >> "$GITHUB_ENV"
           fi
       - run: gradle --no-daemon :app:assembleDebug
         env:
@@ -38,10 +62,57 @@ jobs:
           REPLAY_KEYSTORE_PASSWORD: ${{ secrets.REPLAY_KEYSTORE_PASSWORD }}
           REPLAY_KEY_ALIAS: ${{ secrets.REPLAY_KEY_ALIAS }}
           REPLAY_KEY_PASSWORD: ${{ secrets.REPLAY_KEY_PASSWORD }}
+      - name: Verify and enforce final APK signing
+        if: env.REPLAY_SIGNING_PATH != ''
+        env:
+          REPLAY_KEYSTORE_PASSWORD: ${{ secrets.REPLAY_KEYSTORE_PASSWORD }}
+          REPLAY_KEY_ALIAS: ${{ secrets.REPLAY_KEY_ALIAS }}
+          REPLAY_KEY_PASSWORD: ${{ secrets.REPLAY_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.REPLAY_SIGNING_CERT_SHA256 }}
+        run: bash .github/scripts/verify_signing.sh app/build/outputs/apk/debug
       - uses: actions/upload-artifact@v4
         with:
           name: replay-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-      - if: always()
-        run: rm -f "$RUNNER_TEMP/replay.jks"
+      - name: Prepare update assets
+        if: github.ref_name == github.event.repository.default_branch && vars.REPLAY_PUBLISH_NIGHTLY == 'true'
+        run: |
+          test -n "${REPLAY_VERIFIED_CERT_SHA256:-}" || { echo 'APK signing has not been verified'; exit 1; }
+          python3 .github/scripts/update_manifest.py app/build/outputs/apk/debug update-assets
+      - uses: actions/upload-artifact@v4
+        if: github.ref_name == github.event.repository.default_branch && vars.REPLAY_PUBLISH_NIGHTLY == 'true'
+        with:
+          name: replay-update-assets
+          path: update-assets/
+          if-no-files-found: error
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/replay-signing.jks"
+  publish:
+    needs: build
+    if: github.ref_name == github.event.repository.default_branch && vars.REPLAY_PUBLISH_NIGHTLY == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: replay-update-assets
+          path: update-assets
+      - name: Publish nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create nightly --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Replay nightly' --notes 'Automated development builds.'
+          fi
+          if gh release download nightly --repo "$GITHUB_REPOSITORY" --pattern replay-update.json --dir previous-update --clobber 2>/dev/null; then
+            python3 -c 'import json,sys; old,new=[json.load(open(p)) for p in sys.argv[1:]]; sys.exit("Refusing older/identical build or changed certificate" if new["versionCode"] <= old["versionCode"] or old["signingCertSha256"] != new["signingCertSha256"] else 0)' previous-update/replay-update.json update-assets/replay-update.json
+          elif gh release view nightly --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx replay-update.json; then
+            echo '::error::Cannot verify previous update manifest'; exit 1
+          fi
+          gh release upload nightly update-assets/*.apk --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload nightly update-assets/replay-update.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit nightly --repo "$GITHUB_REPOSITORY" --prerelease --title "Replay nightly · build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --notes "Commit $GITHUB_SHA. Development build, not a stable release."

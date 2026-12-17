@@ -3,6 +3,8 @@ val apiId = providers.environmentVariable("REPLAY_API_ID").orElse("").get().trim
 val apiHash = providers.environmentVariable("REPLAY_API_HASH").orElse("").get().trim()
 require((apiId.isEmpty() && apiHash.isEmpty()) || ((apiId.toIntOrNull() ?: 0) > 0 && apiHash.matches(Regex("[0-9a-fA-F]{32}"))))
 val keyPath = providers.environmentVariable("REPLAY_SIGNING_PATH").orElse("").get()
+val updateRepo = providers.environmentVariable("REPLAY_UPDATE_REPO").orElse("stranno/Replay").get().trim()
+require(updateRepo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
 android {
     namespace = "replay.app"
     compileSdk = 36
@@ -12,7 +14,8 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.1.0"
+        versionName = "0.1.1"
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("int", "TELEGRAM_API_ID", (apiId.toIntOrNull() ?: 0).toString())
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$apiHash\"")
     }
@@ -23,6 +26,7 @@ android {
         }
     }
     buildTypes { debug { if (keyPath.isNotEmpty()) signingConfig = signingConfigs.getByName("persistent") } }
+    splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a", "x86", "x86_64"); isUniversalApk = true } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

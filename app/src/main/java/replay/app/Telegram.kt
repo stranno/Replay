@@ -28,6 +28,7 @@ object Telegram {
     @Volatile var auth:TdApi.AuthorizationState?=null; private set
     @Volatile var authError:String?=null; private set
     @Volatile private var connectionState:TdApi.ConnectionState?=null
+    fun debugConnectionState()="${connectionState?.javaClass?.simpleName?:"unknown"} / ${lastNetwork?.transport?:"unknown"}"
     private val listeners=CopyOnWriteArrayList<()->Unit>()
     fun observe(listener:()->Unit){listeners.add(listener)}
     fun remove(listener:()->Unit){listeners.remove(listener)}
@@ -36,7 +37,7 @@ object Telegram {
     private var connectivity:ConnectivityManager?=null
     private var networkCallback:ConnectivityManager.NetworkCallback?=null
     private data class NetworkSnapshot(val network:Network?,val transport:String,val validated:Boolean)
-    private var lastNetwork:NetworkSnapshot?=null
+    @Volatile private var lastNetwork:NetworkSnapshot?=null
     private var lastNetworkClient:Client?=null
     private var lastPausedAt=-1L
     private val networkChanged=Runnable{refreshNetwork(false)}
@@ -84,7 +85,8 @@ object Telegram {
         Client.execute(TdApi.SetLogVerbosityLevel(0));auth=null;authError=null;connectionState=null;watchNetwork(app)
         val client=Client.create({obj->
             LiveIndex.accept(obj)
-            if(obj is TdApi.UpdateConnectionState)connectionState=obj.state
+            if(obj is TdApi.UpdateConnectionState){connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName)}
+            if(obj is TdApi.UpdateFile&&Diagnostics.enabled)Diagnostics.file(obj.file)
             if(obj is TdApi.UpdateAuthorizationState){
                 auth=obj.authorizationState;authError=null
                 if(auth !is TdApi.AuthorizationStateReady)accountId=0

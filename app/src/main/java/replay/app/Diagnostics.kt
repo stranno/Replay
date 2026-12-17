@@ -1,0 +1,138 @@
+package replay.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Debug
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.media3.common.Format
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import org.drinkless.tdlib.TdApi
+import java.util.ArrayDeque
+import java.util.Locale
+
+/** Opt-in, bounded in-memory telemetry. Never records credentials, chat names, file paths or URLs. */
+@UnstableApi
+object Diagnostics {
+    @Volatile var enabled=false; private set
+    private val lock=Any()
+    private val events=ArrayDeque<String>()
+    private val samples=mutableMapOf<String,ArrayDeque<Long>>()
+    private val files=mutableMapOf<Int,FileState>()
+    private var planned=emptySet<Int>()
+    private var currentId=-1
+    private var currentSize=0L
+    private var cacheBytes:Long?=null
+    private var cacheCount:Int?=null
+    private var plannedCurrent=-1;private var completeOpens=0;private var partialOpens=0;private var coldOpens=0
+    private var searchMs:Long?=null;private var searchCount:Int?=null
+    private var trackStart=0L;private var seekStart=0L;private var bufferStart=0L
+    private var hadOutput=false;private var rebuffer=0;private var underruns=0
+    private var decoder="—";private var format="—";private var network="—";private var playerState="—"
+    private var reads=0L;private var bytes=0L;private var waits=0L;private var waitMs=0L;private var seekReads=0L
+    private var firstByte:Long?=null;private var requestMs:Long?=null;private var resolveMs:Long?=null
+    private var openMs:Long?=null;private var cacheKind="—";private var lastReady:Long?=null;private var lastOutput:Long?=null;private var lastSeek:Long?=null
+    private var lastCpuAt=0L;private var lastCpu=0L
+    private data class FileState(val size:Long,val downloaded:Long,val prefix:Long,val offset:Long,val complete:Boolean,val at:Long,val speed:Double)
+    fun now()=SystemClock.elapsedRealtime()
+    fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false)}
+    fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=0;lastCpu=0}
+    private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
+    fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
+    private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
+    fun timing(name:String,ms:Long){if(enabled)synchronized(lock){if(enabled){sampleLocked(name,ms);eventLocked("$name: $ms ms")}}}
+    fun track(){if(enabled)synchronized(lock){if(!enabled)return;trackStart=now();seekStart=0;bufferStart=0;hadOutput=false;decoder="—";format="—";lastReady=null;lastOutput=null;lastSeek=null;eventLocked("Media item transition")}}
+    fun sourceBegin(){if(enabled)synchronized(lock){if(enabled){requestMs=null;resolveMs=null;openMs=null;firstByte=null;cacheKind="—"}}}
+    fun search(ms:Long,count:Int){if(enabled)synchronized(lock){if(enabled){searchMs=ms;searchCount=count;sampleLocked("Library query",ms)}}}
+    fun resolved(ms:Long){if(enabled)synchronized(lock){if(enabled){resolveMs=ms;sampleLocked("Resolve",ms);eventLocked("File resolved: $ms ms")}}}
+    fun requested(ms:Long){if(enabled)synchronized(lock){if(enabled){requestMs=ms;sampleLocked("TDLib download request",ms);eventLocked("TDLib download request: $ms ms")}}}
+    fun opened(f:TdApi.File,ms:Long,position:Long){if(enabled)synchronized(lock){if(!enabled)return;currentId=f.id;currentSize=f.size;openMs=ms;firstByte=null;cacheKind=when{f.local.isDownloadingCompleted->"complete";f.local.downloadedPrefixSize>0->"partial";else->"cold"};when(cacheKind){"complete"->completeOpens++;"partial"->partialOpens++;else->coldOpens++};fileLocked(f);sampleLocked("Source open request total",ms);if(position>0)seekReads++;eventLocked("Source open: $cacheKind, total $ms ms, offset $position")}}
+    fun first(id:Int,ms:Long){if(enabled)synchronized(lock){if(enabled){if(id==currentId)firstByte=ms;sampleLocked("Open to first byte",ms);eventLocked("First source byte: $ms ms")}}}
+    fun read(n:Int){if(enabled)synchronized(lock){if(enabled){reads++;bytes+=n}}}
+    fun waited(ms:Long){if(enabled)synchronized(lock){if(enabled){waits++;waitMs+=ms;sampleLocked("Data wait",ms);if(ms>=100)eventLocked("Data wait: $ms ms")}}}
+    private fun fileLocked(f:TdApi.File){val t=now();val old=files[f.id];val n=f.local.downloadedSize;val dt=if(old==null)0 else t-old.at;val speed=if(old!=null&&dt>=100&&n>=old.downloaded)(n-old.downloaded)*1000.0/dt else old?.speed?:0.0;files[f.id]=FileState(f.size,n,f.local.downloadedPrefixSize,f.local.downloadOffset,f.local.isDownloadingCompleted,t,speed)}
+    fun file(f:TdApi.File){if(enabled)synchronized(lock){if(enabled&&(f.id==currentId||f.id in planned))fileLocked(f)}}
+    fun plan(ids:Set<Int>,current:Int){if(enabled)synchronized(lock){if(enabled){planned=ids;plannedCurrent=current;files.keys.retainAll(ids+currentId);eventLocked("Prefetch plan: ${ids.size} files including current")}}}
+    fun cache(bytes:Long,count:Int){if(enabled)synchronized(lock){if(enabled){cacheBytes=bytes;cacheCount=count}}}
+    fun network(state:String){if(enabled)synchronized(lock){if(enabled&&network!=state){network=state;eventLocked("TDLib connection: $state")}}}
+    fun attach(player:ExoPlayer){
+        player.addListener(object:Player.Listener{
+            override fun onMediaItemTransition(mediaItem:androidx.media3.common.MediaItem?,reason:Int){if(mediaItem!=null)track()}
+            override fun onPlaybackStateChanged(state:Int){if(!enabled)return;synchronized(lock){if(!enabled)return;playerState=when(state){Player.STATE_IDLE->"IDLE";Player.STATE_BUFFERING->"BUFFERING";Player.STATE_READY->"READY";Player.STATE_ENDED->"ENDED";else->"$state"};eventLocked("Player $playerState");val t=now();if(state==Player.STATE_BUFFERING){if(bufferStart==0L){bufferStart=t;if(hadOutput&&seekStart==0L)rebuffer++}}else if(state==Player.STATE_READY){if(bufferStart!=0L){sampleLocked("Buffering",t-bufferStart);bufferStart=0};if(trackStart!=0L&&lastReady==null){lastReady=t-trackStart;sampleLocked("Transition to ready",lastReady!!)};if(seekStart!=0L){lastSeek=t-seekStart;sampleLocked("Seek to ready",lastSeek!!);eventLocked("Seek ready: $lastSeek ms");seekStart=0}}else bufferStart=0}}
+            override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){if(enabled&&reason==Player.DISCONTINUITY_REASON_SEEK)synchronized(lock){if(enabled){seekStart=now();eventLocked("Seek: ${oldPosition.positionMs} -> ${newPosition.positionMs} ms");if(player.playbackState==Player.STATE_READY){eventLocked("Seek remained ready (output latency not measured)");seekStart=0}}}}
+            override fun onPlayerError(error:androidx.media3.common.PlaybackException){event("Player error code ${error.errorCode}")}
+        })
+        player.addAnalyticsListener(object:AnalyticsListener{
+            override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){if(enabled)synchronized(lock){if(enabled){decoder=decoderName;sampleLocked("Decoder init",initializationDurationMs);eventLocked("Decoder $decoderName: $initializationDurationMs ms")}}}
+            override fun onAudioInputFormatChanged(eventTime:AnalyticsListener.EventTime,format:Format,decoderReuseEvaluation:DecoderReuseEvaluation?){if(enabled)synchronized(lock){if(enabled){Diagnostics.format="${format.sampleMimeType?:"—"} / ${format.sampleRate} Hz / ${format.channelCount} ch / ${if(format.bitrate>0)"${format.bitrate/1000} kbps" else "bitrate unknown"}";eventLocked("Audio format ${Diagnostics.format}")}}}
+            override fun onAudioPositionAdvancing(eventTime:AnalyticsListener.EventTime,playoutStartSystemTimeMs:Long){if(enabled)synchronized(lock){if(enabled){if(!hadOutput&&trackStart!=0L){lastOutput=now()-trackStart;sampleLocked("Transition to audio advancing",lastOutput!!)};hadOutput=true;eventLocked("Audio position advancing")}}}
+            override fun onAudioUnderrun(eventTime:AnalyticsListener.EventTime,bufferSize:Int,bufferSizeMs:Long,elapsedSinceLastFeedMs:Long){if(enabled)synchronized(lock){if(enabled){underruns++;eventLocked("Audio underrun: buffer ${bufferSizeMs} ms, last feed ${elapsedSinceLastFeedMs} ms")}}}
+        })
+    }
+    private fun mib(n:Long)=String.format(Locale.US,"%.2f MiB",n/1048576.0)
+    private fun ms(n:Long?)=n?.let{"$it ms"}?:"—"
+    fun snapshot(p:Player?,withEvents:Boolean=false):String {
+        val buffered=p?.let{(it.bufferedPosition-it.currentPosition).coerceAtLeast(0)}?:0L
+        val mem=Debug.getPss()/1024.0;val cpu=Process.getElapsedCpuTime();val at=now()
+        return synchronized(lock){
+            val usage=if(lastCpuAt>0&&at>lastCpuAt)100.0*(cpu-lastCpu)/(at-lastCpuAt) else null;lastCpuAt=at;lastCpu=cpu
+            val f=files[currentId];val next=planned-plannedCurrent;val ready=next.count{files[it]?.complete==true}
+            buildString{
+                appendLine("REPLAY ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | DBG")
+                appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")
+                appendLine("Format: $format\nDecoder: $decoder")
+                appendLine("Resolve: ${ms(resolveMs)} | TDLib download call: ${ms(requestMs)}")
+                appendLine("Source open/request total: ${ms(openMs)}")
+                appendLine("Open → first byte: ${ms(firstByte)} | cache: $cacheKind")
+                appendLine("Transition → ready: ${ms(lastReady)}\nTransition → audio advancing: ${ms(lastOutput)}")
+                appendLine("Last seek → ready: ${ms(lastSeek)} | ranged opens: $seekReads")
+                appendLine("Buffered: ${String.format(Locale.US,"%.2f",buffered/1000.0)} s | rebuffer: $rebuffer | underruns: $underruns")
+                appendLine("TDLib: ${Telegram.debugConnectionState()} | $network")
+                appendLine("Last opened source: ${f?.let{mib(it.downloaded)}?:"—"} / ${if(currentSize>0)mib(currentSize) else "—"}")
+                appendLine("Prefix: ${f?.let{mib(it.prefix)}?:"—"} | offset: ${f?.offset?:0}")
+                appendLine("Recent download sample: ${f?.let{if(at-it.at>3000||it.complete)"—" else mib(it.speed.toLong())+"/s"}?:"—"}")
+                appendLine("Source reads: $reads | bytes: ${mib(bytes)} | waits: $waits / $waitMs ms")
+                appendLine("Source opens: complete $completeOpens / partial $partialOpens / cold $coldOpens")
+                appendLine("Prefetch completed (observed): $ready / ${next.size}")
+                appendLine("Cache last scan: ${cacheBytes?.let{mib(it)}?:"—"} / ${Library.prefs().getInt("cacheMiB",512)} MiB | files: ${cacheCount?:"—"}")
+                appendLine("PSS: ${String.format(Locale.US,"%.1f",mem)} MiB | process CPU: ${usage?.let{String.format(Locale.US,"%.1f%%",it)}?:"—"} (one core=100%)")
+                appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
+                appendLine("Last library query: ${ms(searchMs)} / ${searchCount?:"—"} rows")
+                appendLine("\nLatency samples (ms): n / P50 / P95 / P99")
+                for((name,q) in samples){
+                    val s=q.sorted()
+                    fun pct(p:Double):Long = s[(kotlin.math.ceil(s.size*p).toInt()-1).coerceIn(0,s.lastIndex)]
+                    appendLine("$name: ${s.size} / ${pct(.5)} / ${pct(.95)} / ${pct(.99)}")
+                }
+                if(withEvents){appendLine("\nEvents (monotonic elapsed ms):");events.forEach{appendLine(it)}}
+            }
+        }
+    }
+    fun menu(activity:Activity,player:()->Player?){
+        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics")){_,i->
+            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{synchronized(lock){resetLocked()};menu(activity,player)}}
+        }.setNegativeButton("Close",null).show()
+    }
+    private fun show(activity:Activity,player:()->Player?){
+        val h=Handler(Looper.getMainLooper());val text=TextView(activity).apply{typeface=Typeface.MONOSPACE;textSize=12f;setTextColor(Color.WHITE);setPadding(16,12,16,12)}
+        val scroll=ScrollView(activity).apply{addView(text)}
+        val dlg=AlertDialog.Builder(activity).setTitle("Replay / DBG").setView(scroll).setPositiveButton("Close",null).setNeutralButton("Copy report"){_,_->(activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))}.create()
+        val tick=object:Runnable{override fun run(){if(!dlg.isShowing||activity.isDestroyed)return;text.text=snapshot(player());h.postDelayed(this,1500)}}
+        dlg.setOnDismissListener{h.removeCallbacks(tick)};dlg.show();h.post(tick)
+    }
+}
