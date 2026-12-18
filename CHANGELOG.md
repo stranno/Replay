@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 — legacy media browser handshake
+
+- Permit Media3 1.6.1’s anonymous internal legacy binder probe only inside the platform media-browser bind. Authenticate the real browser separately for root, children, item and playback-item resolution; preserve existing media transport controllers.
+- Log bind action/result, provisional controller identity, actual controller identity and root authorization.
+- Add a DBG test using Android’s platform MediaBrowser to exercise the root and All songs without a head unit. The test does not verify Android Auto’s installation policy or remote identity.
+
 ## 0.1.6 — Android Auto service startup and browsing
 
 - Restore the existing Telegram session from the media service without launching the phone Activity. Keep login and full history synchronization on the phone.

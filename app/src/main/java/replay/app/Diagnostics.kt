@@ -160,8 +160,8 @@ object Diagnostics {
         }
     }
     fun menu(activity:Activity,player:()->Player?){
-        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics","Clear audio cache + reset statistics")){_,i->
-            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{reset();menu(activity,player)};5->confirmCacheClear(activity)}
+        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics","Clear audio cache + reset statistics","Test platform media browser")){_,i->
+            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{reset();menu(activity,player)};5->confirmCacheClear(activity);6->{if(!enabled)toggle(activity,true);BrowserProbe.run(activity)}}
         }.setNegativeButton("Close",null).show()
     }
     private fun confirmCacheClear(activity:Activity){

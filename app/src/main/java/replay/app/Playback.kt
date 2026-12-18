@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
@@ -387,6 +388,10 @@ class PlaybackService:MediaLibraryService(){
     }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
     private lateinit var browser:CarBrowser
+    // Media3 1.6.1 requests a session using an anonymous legacy placeholder
+    // during the synchronous platform onBind call, before authenticating the
+    // actual browser in its onGetRoot. This flag is confined to the main thread.
+    private var legacyBinding=false
     private val handler=Handler(Looper.getMainLooper());private val worker=Executors.newSingleThreadExecutor()
     private data class PlanSpec(val current:String?,val next:List<String>,val seconds:Int,val limit:Long)
     private data class PlanRequest(val spec:PlanSpec,val gate:PrefetchPolicy.Gate,val trimSafe:Boolean)
@@ -412,20 +417,29 @@ class PlaybackService:MediaLibraryService(){
         val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session=MediaLibrarySession.Builder(this,player,object:MediaLibrarySession.Callback{
             override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
-                CarBrowser.trace("Connected controller: ${controller.packageName}, trusted=${controller.isTrusted}")
+                CarBrowser.trace("Connected controller: ${controller.packageName}, uid=${controller.uid}, version=${controller.controllerVersion}, trusted=${controller.isTrusted}")
                 if(this@PlaybackService.browser.verifiedAuto(controller))
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
                 return super.onConnect(session,controller)
             }
             override fun onGetLibraryRoot(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,params:LibraryParams?):ListenableFuture<LibraryResult<MediaItem>> {
-                CarBrowser.trace("Root requested: ${browser.packageName}")
+                val allowed=this@PlaybackService.browser.allowed(browser)
+                CarBrowser.trace("Root requested: ${browser.packageName}, uid=${browser.uid}, accepted=$allowed")
+                // A legacy binder is shared infrastructure, NOT authorization
+                // to access the private Telegram-backed music library.
+                if(!allowed)return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
                 return Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(),params))
             }
-            override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
-                this@PlaybackService.browser.getChildren(parentId,params)
-            override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> =
-                this@PlaybackService.browser.getItem(mediaId)
+            override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+                return this@PlaybackService.browser.getChildren(parentId,params)
+            }
+            override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> {
+                if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+                return this@PlaybackService.browser.getItem(mediaId)
+            }
             override fun onAddMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> {
+                if(!this@PlaybackService.browser.allowed(controller))return Futures.immediateFailedFuture(SecurityException("Media library access denied"))
                 if(Downloads.isClearing)return Futures.immediateFailedFuture(IllegalStateException("Audio cache cleanup in progress"))
                 if(controller.packageName==CarBrowser.AUTO)CarBrowser.trace("Playback items requested: ${mediaItems.size}")
                 val result=mediaItems.mapNotNull { Library.track(it.mediaId)?.item() }
@@ -476,9 +490,33 @@ class PlaybackService:MediaLibraryService(){
         }
         return true
     }
+    override fun onBind(intent:Intent?):IBinder? {
+        // Do not infer the remote client's identity from the bind Intent.
+        // The platform passes the real UID/package later, in the browser handshake.
+        val action=intent?.action
+        val wasLegacyBinding=legacyBinding
+        legacyBinding=action==android.service.media.MediaBrowserService.SERVICE_INTERFACE
+        CarBrowser.trace("Service bind: ${when(action){
+            android.service.media.MediaBrowserService.SERVICE_INTERFACE->"platform browser"
+            MediaLibraryService.SERVICE_INTERFACE->"Media3 library"
+            androidx.media3.session.MediaSessionService.SERVICE_INTERFACE->"Media3 session"
+            else->"other"
+        }}")
+        try {
+            val binder=super.onBind(intent)
+            CarBrowser.trace("Service bind result: ${if(binder!=null)"binder returned" else "no binder"}")
+            return binder
+        }finally{legacyBinding=wasLegacyBinding}
+    }
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? {
-        val accepted=browser.allowed(controllerInfo)
-        CarBrowser.trace("Service connection: ${controllerInfo.packageName}, trusted=${controllerInfo.isTrusted}, accepted=$accepted")
+        // The anonymous identity is generated by Media3 itself, not accepted
+        // as a real controller, and only during the specific legacy bind phase.
+        val probe=legacyBinding&&
+            controllerInfo.packageName==MediaSession.ControllerInfo.LEGACY_CONTROLLER_PACKAGE_NAME&&
+            controllerInfo.controllerVersion==MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION&&
+            controllerInfo.uid<0
+        val accepted=probe||browser.allowed(controllerInfo)
+        CarBrowser.trace("Service connection: ${controllerInfo.packageName}, uid=${controllerInfo.uid}, trusted=${controllerInfo.isTrusted}, legacy probe=$probe, accepted=$accepted")
         return if(accepted)session else null
     }
     private fun plan(rebuild:Boolean=false,reset:Boolean=false){

@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.1.6.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.1.7.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -40,7 +40,7 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 1. Install alongside Relay; verify both apps open independently. Login to Replay. Select a small music group, including a forum with two topics. Verify indexed counts and playlist membership against Telegram.
 2. Close and reopen; add audio while closed, verify incremental synchronization. Interrupt a first scan and verify it resumes. Test removal of a selected source and deletion of a message.
 3. Test MP3, FLAC, Opus and M4A. Compare initial delay with progressive and complete modes. Seek forward and backward. Test standard play/pause/previous/next and shuffle.
-4. Check the system notification and Galaxy Watch7 controls with the phone locked. Test Bluetooth, interruption by calls and unplugging headphones. Watch control is not a separate Wear OS APK. With the car parked, enable DBG, leave Replay on the phone, then open it in Android Auto. Verify that All songs and Playlists appear, that large collections can be browsed via range folders, and that selecting a song starts playback. Repeat after normal app/process closure (not Android force-stop). If browsing hangs, open Replay on the phone and copy DBG; the ReplayAuto logcat tag records service and browse events independently of DBG.
+4. Check the system notification and Galaxy Watch7 controls with the phone locked. Test Bluetooth, interruption by calls and unplugging headphones. Watch control is not a separate Wear OS APK. With the car parked, enable DBG, leave Replay on the phone, then open it in Android Auto. Verify that All songs and Playlists appear, that large collections can be browsed via range folders, and that selecting a song starts playback. Repeat after normal app/process closure (not Android force-stop). Before connecting the car, run DBG → Test platform media browser: this uses the actual Android platform browser interface, checks the root and All songs, and reports a bounded timeout. It does not test the Android Auto companion identity or policy. If browsing hangs, open Replay on the phone and copy DBG; the ReplayAuto logcat tag records service and browse events independently of DBG.
 5. Set 15 minutes of prefetch, wait for the queue to download, switch to airplane mode and verify transitions. Reconnect and verify recovery. Set a small cache target and check that playing files are not evicted. The limit is a soft target: active/protected files and in-flight allocations may temporarily exceed it; TDLib internal databases are not included.
 
 ## Known limitations / roadmap
