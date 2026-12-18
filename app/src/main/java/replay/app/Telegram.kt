@@ -143,7 +143,7 @@ object Telegram {
     // Explicit, local chat-title search for the source chooser. No message/history search.
     fun findChats(query:String,limit:Int=100):List<TdApi.Chat>{
         if(query.isBlank())return emptyList()
-        return (call(TdApi.SearchChats(query.trim(),limit)) as TdApi.Chats).chatIds.map{call(TdApi.GetChat(it)) as TdApi.Chat}
+        return (call(TdApi.SearchChats(query.trim(),null,limit)) as TdApi.Chats).chatIds.map{call(TdApi.GetChat(it)) as TdApi.Chat}
     }
     data class Topic(val id:Long,val name:String,val legacy:Boolean)
     // Compatibility adapter for modern forumTopicId and earlier messageThreadId schemas.

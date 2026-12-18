@@ -487,8 +487,9 @@ private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit
         if(now.id.isEmpty()){EmptyLibrary("Nothing playing","Choose a track from your library.");return}
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
             if(maxWidth>maxHeight&&maxWidth>560.dp){
+                val artworkSize=minOf(maxHeight,maxWidth/2-12.dp)
                 Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)){
-                    Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center){PlayerArtwork(now,state.artRevision,actions,Modifier.size(minOf(maxHeight,maxWidth/2-12.dp)))}
+                    Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center){PlayerArtwork(now,state.artRevision,actions,Modifier.size(artworkSize))}
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=12.dp)){PlayerControls(now,actions,onQueue)}
                 }
             }else{
