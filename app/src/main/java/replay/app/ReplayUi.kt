@@ -1,0 +1,680 @@
+package replay.app
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.util.LruCache
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.abs
+
+// UI snapshots are owned by the Activity; no TDLib requests from composables.
+internal data class NowUi(
+    val id:String="", val title:String="", val artist:String="", val track:Track?=null,
+    val position:Long=0, val duration:Long=0, val buffered:Long=0, val playing:Boolean=false,
+    val buffering:Boolean=false, val shuffle:Boolean=false, val repeat:Int=0,
+    val canPlay:Boolean=false, val canPrevious:Boolean=false, val canNext:Boolean=false,
+    val canSeek:Boolean=false, val canShuffle:Boolean=false, val canRepeat:Boolean=false,
+    val index:Int=-1, val queueSize:Int=0
+)
+internal data class QueueUi(val index:Int,val id:String,val title:String,val artist:String,val track:Track?)
+internal data class ChatChoice(val id:Long,val name:String)
+internal data class SourcePickerUi(
+    val selected:Map<Long,String>, val choices:List<ChatChoice>, val loading:Boolean=true,
+    val saving:Boolean=false, val error:String="", val mainLimit:Int=100, val archiveLimit:Int=0
+)
+internal class ReplayUiState {
+    var tracks by mutableStateOf(emptyList<Track>())
+    var sources by mutableStateOf(emptyList<Source>())
+    var loaded by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var artRevision by mutableIntStateOf(0)
+    var now by mutableStateOf(NowUi())
+    var queue by mutableStateOf(emptyList<QueueUi>())
+    var queueEditable by mutableStateOf(false)
+    var picker by mutableStateOf<SourcePickerUi?>(null)
+    var theme by mutableStateOf("system")
+    var dynamic by mutableStateOf(false)
+}
+internal interface ReplayActions {
+    fun play(rows:List<Track>,index:Int,shuffle:Boolean=false)
+    fun transport(action:String)
+    fun seek(id:String,position:Long)
+    fun showQueue(visible:Boolean)
+    fun jumpQueue(index:Int,id:String)
+    fun editQueue(index:Int,id:String,action:String)
+    fun openSources()
+    fun loadChats(archived:Boolean)
+    fun searchChats(query:String)
+    fun toggleSource(choice:ChatChoice)
+    fun saveSources()
+    fun closeSources()
+    fun sync()
+    fun settings()
+    fun diagnostics()
+    fun updates()
+    fun theme(mode:String,dynamic:Boolean)
+}
+
+private val ReplayGreen=Color(0xFFA3E8BD)
+private val ReplayDark=darkColorScheme(
+    primary=ReplayGreen,onPrimary=Color(0xFF153823),primaryContainer=Color(0xFF294B37),
+    onPrimaryContainer=Color(0xFFC9F7D8),background=Color(0xFF101513),
+    surface=Color(0xFF101513),surfaceVariant=Color(0xFF293630),
+    surfaceContainer=Color(0xFF1B2420),surfaceContainerHigh=Color(0xFF26322C),
+    onSurface=Color(0xFFE7EFE8),onSurfaceVariant=Color(0xFFB4C4B9),
+    secondary=Color(0xFFB5C9B9),outline=Color(0xFF829387)
+)
+private val ReplayLight=lightColorScheme(
+    primary=Color(0xFF22683D),onPrimary=Color.White,primaryContainer=Color(0xFFB8F2C9),
+    onPrimaryContainer=Color(0xFF092C16),background=Color(0xFFF7FBF6),
+    surface=Color(0xFFF7FBF6),surfaceVariant=Color(0xFFDFE8DD),
+    surfaceContainer=Color(0xFFEBF2E9),surfaceContainerHigh=Color(0xFFE1EADF),
+    onSurface=Color(0xFF17231C),onSurfaceVariant=Color(0xFF47564A)
+)
+
+@Composable
+internal fun ReplayTheme(state:ReplayUiState,content:@Composable ()->Unit){
+    val context=LocalContext.current
+    val dark=state.theme=="dark"||state.theme=="amoled"||(state.theme=="system"&&androidx.compose.foundation.isSystemInDarkTheme())
+    val base=if(state.dynamic&&Build.VERSION.SDK_INT>=31){
+        if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    }else if(dark)ReplayDark else ReplayLight
+    val colors=if(state.theme=="amoled")base.copy(background=Color.Black,surface=Color.Black,surfaceContainer=Color(0xFF111614),surfaceContainerHigh=Color(0xFF1C2420))else base
+    SideEffect {
+        (context as? Activity)?.window?.let { window ->
+            window.statusBarColor=android.graphics.Color.rgb((colors.background.red*255).toInt(),(colors.background.green*255).toInt(),(colors.background.blue*255).toInt())
+            window.navigationBarColor=window.statusBarColor
+            WindowCompat.getInsetsController(window,window.decorView).apply {
+                isAppearanceLightStatusBars=!dark
+                isAppearanceLightNavigationBars=!dark
+            }
+        }
+    }
+    MaterialTheme(colorScheme=colors,content=content)
+}
+
+private data class BrowseSelection(val kind:String,val value:String,val title:String)
+private data class MusicGroup(val selection:BrowseSelection,val tracks:List<Track>)
+private fun albumKey(t:Track)=t.artist.trim().lowercase(Locale.ROOT)+"\u0000"+t.album.trim().lowercase(Locale.ROOT)
+private fun matches(t:Track,s:BrowseSelection?)=when(s?.kind){
+    "source" -> t.chat.toString()==s.value
+    "topic" -> "${t.chat}/${t.topic}"==s.value
+    "artist" -> t.artist.trim().lowercase(Locale.ROOT)==s.value
+    "album" -> albumKey(t)==s.value
+    else -> true
+}
+private fun groups(tracks:List<Track>,kind:String,sources:Map<Long,String>):List<MusicGroup> {
+    val result=when(kind){
+        "album" -> tracks.filter{it.album.isNotBlank()}.groupBy(::albumKey).map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().album),rows)}
+        "artist" -> tracks.filter{it.artist.isNotBlank()}.groupBy{it.artist.trim().lowercase(Locale.ROOT)}.map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().artist),rows)}
+        else -> tracks.groupBy{"${it.chat}/${it.topic}"}.map{(key,rows)->
+            val first=rows.first()
+            val title=if(first.topic==0L)sources[first.chat]?:first.playlist else first.playlist
+            MusicGroup(BrowseSelection("topic",key,title),rows)
+        }
+    }
+    return result.sortedBy{it.selection.title.lowercase(Locale.ROOT)}
+}
+private fun clock(ms:Long):String {
+    val s=ms.coerceAtLeast(0)/1000
+    return if(s>=3600)String.format(Locale.US,"%d:%02d:%02d",s/3600,s/60%60,s%60)else String.format(Locale.US,"%d:%02d",s/60,s%60)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
+    ReplayTheme(state){
+        var tab by remember{mutableStateOf("Home")}
+        var detail by remember{mutableStateOf<BrowseSelection?>(null)}
+        var sourceParent by remember{mutableStateOf<BrowseSelection?>(null)}
+        var query by remember{mutableStateOf("")}
+        var collection by remember{mutableStateOf("album")}
+        var sort by remember{mutableIntStateOf(0)}
+        var full by remember{mutableStateOf(false)}
+        var queue by remember{mutableStateOf(false)}
+        var menu by remember{mutableStateOf(false)}
+        var themeDialog by remember{mutableStateOf(false)}
+        fun back(){
+            when {
+                state.picker!=null -> actions.closeSources()
+                queue -> {queue=false;actions.showQueue(false)}
+                full -> full=false
+                detail!=null -> {detail=sourceParent;sourceParent=null;query=""}
+                else -> {tab="Home";query=""}
+            }
+        }
+        fun open(s:BrowseSelection){sourceParent=detail?.takeIf{it.kind=="source"&&s.kind=="topic"};detail=s;query="";sort=if(s.kind=="topic")3 else 0}
+        fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=0}
+        fun showQueue(){queue=true;actions.showQueue(true)}
+        BackHandler(enabled=state.picker!=null||queue||full||detail!=null||tab!="Home"){back()}
+        val sourceNames=remember(state.sources){state.sources.associate{it.chat to it.name}}
+        val tracks=state.tracks
+        val filtered=remember(tracks,detail,query,sort){
+            val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
+            val rows=tracks.filter{t->matches(t,detail)&&words.all{q->listOf(t.title,t.artist,t.album,t.name).any{it.contains(q,ignoreCase=true)}}}
+            when(sort){
+                1 -> rows.sortedWith(compareBy<Track>{it.artist.lowercase(Locale.ROOT)}.thenBy{it.title.lowercase(Locale.ROOT)})
+                2 -> rows.sortedWith(compareBy<Track>{it.album.lowercase(Locale.ROOT)}.thenBy{it.title.lowercase(Locale.ROOT)})
+                3 -> rows.sortedWith(compareBy<Track>{it.chat}.thenBy{it.message})
+                else -> rows
+            }
+        }
+        Surface(modifier=Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
+            when {
+                state.picker!=null -> SourcePicker(state.picker!!,actions)
+                queue -> QueueScreen(state,actions,onBack={back()})
+                full -> FullPlayer(state,actions,onBack={back()},onQueue={showQueue()})
+                else -> Column(Modifier.fillMaxSize()){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        if(detail!=null)GlyphButton("back","Back"){back()}
+                        Column(Modifier.weight(1f)){
+                            Text(detail?.title?:if(tab=="Home")"Replay" else tab,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(if(detail!=null)"${filtered.size} tracks" else "${tracks.size} tracks · ${state.sources.size} sources",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        GlyphButton("sync","Synchronize library",enabled=state.loaded&&state.sources.isNotEmpty()){actions.sync()}
+                        Box{
+                            GlyphButton("more","More options"){menu=true}
+                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
+                                DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
+                                DropdownMenuItem(text={Text("Updates")},onClick={menu=false;actions.updates()})
+                            }
+                        }
+                    }
+                    if(state.status.isNotBlank()&&state.status!="Library synchronized"&&state.status!="${tracks.size} tracks"){
+                        Text(state.status,Modifier.padding(horizontal=20.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()){
+                        when {
+                            !state.loaded -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
+                            state.sources.isEmpty() -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
+                            detail!=null -> {
+                                val topicGroups=remember(tracks,detail,sourceNames){if(detail?.kind=="source")groups(tracks.filter{matches(it,detail)},"topic",sourceNames).filter{it.tracks.first().topic!=0L}else emptyList()}
+                                TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions,topicGroups,{open(it)})
+                            }
+                            tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions)
+                            tab=="Sources" -> SourcesScreen(state,onManage={actions.openSources()},onOpen={open(it)})
+                            tab=="Collections" -> {
+                                val musicGroups=remember(tracks,collection,sourceNames){groups(tracks,collection,sourceNames)}
+                                Column(Modifier.fillMaxSize()){
+                                    Row(Modifier.padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        for((id,label) in listOf("album" to "Albums","artist" to "Artists","topic" to "Topics"))FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
+                                    }
+                                    if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Embedded album and artist tags become available as audio is cached. No extra downloads are requested.")
+                                    else CollectionGrid(musicGroups,state.artRevision,{open(it)})
+                                }
+                            }
+                            else -> HomeScreen(state,sourceNames,{changeTab("Songs")},{changeTab("Sources")},{open(it)})
+                        }
+                    }
+                    MiniPlayer(state,actions,onOpen={if(state.now.id.isNotEmpty())full=true},onQueue={showQueue()})
+                    NavigationBar(containerColor=MaterialTheme.colorScheme.surfaceContainer,tonalElevation=0.dp){
+                        for((label,icon) in listOf("Home" to "home","Songs" to "music","Collections" to "albums","Sources" to "folder")){
+                            NavigationBarItem(selected=tab==label,onClick={changeTab(label)},icon={Glyph(icon,MaterialTheme.colorScheme.onSurface)},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
+                        }
+                    }
+                }
+            }
+        }
+        if(themeDialog){
+            AlertDialog(onDismissRequest={themeDialog=false},title={Text("Appearance")},text={
+                Column{
+                    for((id,label) in listOf("system" to "System","light" to "Light","dark" to "Dark","amoled" to "AMOLED")){
+                        Row(Modifier.fillMaxWidth().clickable{actions.theme(id,state.dynamic)},verticalAlignment=Alignment.CenterVertically){
+                            RadioButton(selected=state.theme==id,onClick={actions.theme(id,state.dynamic)})
+                            Text(label)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("Use system colors",Modifier.weight(1f))
+                        Switch(checked=state.dynamic,onCheckedChange={actions.theme(state.theme,it)},enabled=Build.VERSION.SDK_INT>=31)
+                    }
+                }
+            },confirmButton={TextButton(onClick={themeDialog=false}){Text("Done")}})
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibrary(title:String,description:String,button:String?=null,action:()->Unit={}){
+    Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+        Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.primaryContainer){
+            Box(Modifier.size(76.dp),contentAlignment=Alignment.Center){Glyph("music",MaterialTheme.colorScheme.onPrimaryContainer,Modifier.size(40.dp))}
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(title,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(description,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(button!=null){Spacer(Modifier.height(18.dp));Button(onClick=action){Text(button)}}
+    }
+}
+@Composable
+private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Unit,onSources:()->Unit,onOpen:(BrowseSelection)->Unit){
+    val albums=remember(state.tracks,names){groups(state.tracks,"album",names)}
+    val topics=remember(state.tracks,names){groups(state.tracks,"topic",names)}
+    val counts=remember(state.tracks){state.tracks.groupingBy{it.chat}.eachCount()}
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        item {
+            Surface(Modifier.padding(horizontal=16.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.primaryContainer){
+                Column(Modifier.padding(20.dp)){
+                    Text("Your music",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("${state.tracks.size} tracks in ${state.sources.size} selected sources",color=MaterialTheme.colorScheme.onPrimaryContainer)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick=onSongs){Glyph("music",MaterialTheme.colorScheme.onPrimary,Modifier.size(18.dp));Spacer(Modifier.width(8.dp));Text("Browse songs")}
+                }
+            }
+        }
+        item {SectionHeading("Music sources","Manage",onSources)}
+        items(state.sources,key={it.chat}){source->SourceCard(source,counts[source.chat]?:0){onOpen(BrowseSelection("source",source.chat.toString(),source.name))}}
+        if(topics.isNotEmpty()){
+            item {SectionHeading("Topic playlists")}
+            item {LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                items(topics,key={it.selection.value}){group->GroupTile(group,state.artRevision,Modifier.width(144.dp)){onOpen(group.selection)}}
+            }}
+        }
+        if(albums.isNotEmpty()){
+            item {SectionHeading("Albums")}
+            item {LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                items(albums,key={it.selection.value}){group->GroupTile(group,state.artRevision,Modifier.width(144.dp)){onOpen(group.selection)}}
+            }}
+        }
+    }
+}
+@Composable
+private fun SectionHeading(title:String,actionLabel:String?=null,action:()->Unit={}){
+    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+        Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+        if(actionLabel!=null)TextButton(onClick=action){Text(actionLabel)}
+    }
+}
+@Composable
+private fun SourcesScreen(state:ReplayUiState,onManage:()->Unit,onOpen:(BrowseSelection)->Unit){
+    val counts=remember(state.tracks){state.tracks.groupingBy{it.chat}.eachCount()}
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        item {Text("Only these sources are indexed. Topics are organized as playlists.",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        item {Button(onClick=onManage,modifier=Modifier.padding(horizontal=16.dp)){Glyph("plus",MaterialTheme.colorScheme.onPrimary,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Manage sources")}}
+        items(state.sources,key={it.chat}){source->SourceCard(source,counts[source.chat]?:0){onOpen(BrowseSelection("source",source.chat.toString(),source.name))}}
+    }
+}
+@Composable
+private fun SourceCard(source:Source,count:Int,onClick:()->Unit){
+    Surface(onClick=onClick,modifier=Modifier.padding(horizontal=16.dp).fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainer){
+        Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){Glyph("folder",MaterialTheme.colorScheme.onPrimaryContainer,Modifier.size(26.dp))}
+            Column(Modifier.weight(1f)){Text(source.name,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("$count tracks",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+            Glyph("chevron",MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+@Composable
+private fun GroupTile(group:MusicGroup,revision:Int,modifier:Modifier=Modifier,onClick:()->Unit){
+    Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick=onClick)){
+        Cover(group.tracks.firstOrNull(),revision,Modifier.fillMaxWidth().aspectRatio(1f),large=false,fallbackKey=group.selection.title)
+        Text(group.selection.title,Modifier.padding(top=6.dp,start=3.dp,end=3.dp),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text(if(group.selection.kind=="album")"${group.tracks.first().artist.ifBlank{"Unknown artist"}} · ${group.tracks.size} tracks" else "${group.tracks.size} tracks",Modifier.padding(start=3.dp,bottom=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+@Composable
+private fun CollectionGrid(groups:List<MusicGroup>,revision:Int,onOpen:(BrowseSelection)->Unit){
+    LazyVerticalGrid(columns=GridCells.Adaptive(144.dp),contentPadding=PaddingValues(16.dp),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
+        items(groups,key={it.selection.value}){group->GroupTile(group,revision){onOpen(group.selection)}}
+    }
+}
+@Composable
+private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sort:Int,onSort:(Int)->Unit,state:ReplayUiState,actions:ReplayActions,topics:List<MusicGroup> = emptyList(),onTopic:(BrowseSelection)->Unit={}){
+    var sortMenu by remember{mutableStateOf(false)}
+    val activeId by remember{derivedStateOf{state.now.id}}
+    Column(Modifier.fillMaxSize()){
+        OutlinedTextField(value=query,onValueChange=onQuery,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp),singleLine=true,shape=RoundedCornerShape(20.dp),placeholder={Text("Search this collection")},leadingIcon={Glyph("search",MaterialTheme.colorScheme.onSurfaceVariant)},trailingIcon={if(query.isNotEmpty())GlyphButton("close","Clear search"){onQuery("")}})
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Button(enabled=rows.isNotEmpty(),onClick={actions.play(rows,0)}){Glyph("play",MaterialTheme.colorScheme.onPrimary,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("Play all")}
+            OutlinedButton(enabled=rows.isNotEmpty(),onClick={actions.play(rows,rows.indices.random(),true)}){Glyph("shuffle",MaterialTheme.colorScheme.primary,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("Shuffle")}
+            Spacer(Modifier.weight(1f))
+            Box{
+                GlyphButton("sort","Sort tracks"){sortMenu=true}
+                DropdownMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}){
+                    listOf("Title","Artist","Album","Original order").forEachIndexed{i,label->DropdownMenuItem(text={Text(if(sort==i)"✓ $label" else label)},onClick={onSort(i);sortMenu=false})}
+                }
+            }
+        }
+        if(rows.isEmpty()&&topics.isEmpty())EmptyLibrary("No tracks",if(query.isBlank())"This source has no indexed audio yet. Synchronize to check for new files." else "No tracks match the search.")
+        else LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=8.dp)){
+            if(topics.isNotEmpty()&&query.isBlank()){
+                item {SectionHeading("Topics")}
+                item {LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){items(topics,key={it.selection.value}){g->GroupTile(g,state.artRevision,Modifier.width(112.dp)){onTopic(g.selection)}}}}
+                item {SectionHeading("All tracks")}
+            }
+            items(rows,key={it.key}){t->
+                TrackRow(t,state.artRevision,activeId==t.key){val index=rows.indexOf(t);if(index>=0)actions.play(rows,index)}
+            }
+        }
+    }
+}
+@Composable
+private fun TrackRow(t:Track,revision:Int,active:Boolean,onPlay:()->Unit){
+    val colors=MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if(active)colors.primaryContainer else Color.Transparent).clickable(onClick=onPlay).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        Cover(t,revision,Modifier.size(54.dp))
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text(t.title,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,color=if(active)colors.onPrimaryContainer else colors.onSurface)
+            Text(t.artist.ifBlank{"Unknown artist"}+if(t.duration>0)" · "+clock(t.duration*1000L)else "",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(t.playlist.isNotBlank())Text(t.playlist,style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        FormatBadge(t.formatLabel)
+        if(active)Glyph("playing",colors.onPrimaryContainer,Modifier.size(20.dp))
+    }
+}
+@Composable
+private fun FormatBadge(format:String){
+    if(format.isNotBlank())Surface(shape=RoundedCornerShape(6.dp),color=MaterialTheme.colorScheme.surfaceVariant){
+        Text(format,Modifier.padding(horizontal=7.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+    }
+}
+
+// Decode only artwork already in Replay's own on-disk cache. Missing art is never a download trigger.
+private object CoverBitmaps {
+    private val cache=object:LruCache<String,Bitmap>(16*1024*1024){override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount}
+    fun load(t:Track,large:Boolean):Bitmap?{
+        val key=t.key+"/"+t.unique+"/"+large
+        cache.get(key)?.let{return it}
+        val file=ArtCache.find(t)?:return null
+        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeFile(file.path,options)
+        if(options.outWidth<=0||options.outHeight<=0)return null
+        val target=if(large)512 else 160
+        var sample=1
+        while(maxOf(options.outWidth,options.outHeight)/(sample*2)>=target)sample*=2
+        options.inJustDecodeBounds=false;options.inSampleSize=sample
+        val bitmap=BitmapFactory.decodeFile(file.path,options)?:return null
+        cache.put(key,bitmap)
+        return bitmap
+    }
+}
+@Composable
+private fun Cover(track:Track?,revision:Int,modifier:Modifier=Modifier,large:Boolean=false,fallbackKey:String=track?.title.orEmpty()){
+    val imageState=key(track?.key,track?.unique,large){
+        produceState<Bitmap?>(null,revision){
+            if(track!=null)value=withContext(Dispatchers.IO){runCatching{CoverBitmaps.load(track,large)}.getOrNull()}
+        }
+    }
+    val bitmap=imageState.value
+    val shape=RoundedCornerShape(if(large)24.dp else 12.dp)
+    val color=MaterialTheme.colorScheme
+    val fallback=listOf(color.primaryContainer,color.secondaryContainer,color.tertiaryContainer)[(fallbackKey.hashCode() and Int.MAX_VALUE)%3]
+    Box(modifier.clip(shape).background(fallback),contentAlignment=Alignment.Center){
+        val b=bitmap
+        if(b!=null)Image(b.asImageBitmap(),contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+        else Glyph("music",color.onSurfaceVariant,Modifier.fillMaxSize(if(large)0.34f else 0.46f))
+    }
+}
+
+@Composable
+private fun MiniPlayer(state:ReplayUiState,actions:ReplayActions,onOpen:()->Unit,onQueue:()->Unit){
+    val now=state.now
+    if(now.id.isEmpty())return
+    Surface(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=5.dp),shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh){
+        Column{
+            LinearProgressIndicator(progress={ratio(now.position,now.duration)},modifier=Modifier.fillMaxWidth().height(3.dp),color=MaterialTheme.colorScheme.primary,trackColor=MaterialTheme.colorScheme.surfaceVariant)
+            Row(Modifier.fillMaxWidth().clickable(onClick=onOpen).padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Cover(now.track,state.artRevision,Modifier.size(44.dp))
+                Column(Modifier.weight(1f)){
+                    Text(now.title,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(if(now.buffering)"Buffering · ${now.artist}" else now.artist,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
+                GlyphButton(if(now.playing)"pause" else "play",if(now.playing)"Pause" else "Play",enabled=now.canPlay){actions.transport("play")}
+                GlyphButton("next","Next track",enabled=now.canNext){actions.transport("next")}
+                GlyphButton("queue","Queue",enabled=now.queueSize>0){onQueue()}
+            }
+        }
+    }
+}
+private fun ratio(value:Long,duration:Long)=if(duration>0)(value.coerceIn(0,duration).toDouble()/duration).toFloat() else 0f
+
+@Composable
+private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,onQueue:()->Unit){
+    val now=state.now
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
+        Row(Modifier.fillMaxWidth().padding(top=8.dp),verticalAlignment=Alignment.CenterVertically){
+            GlyphButton("down","Close player",onClick=onBack)
+            Column(Modifier.weight(1f).padding(horizontal=8.dp)){
+                Text("Now playing",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(now.track?.playlist.orEmpty(),style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            GlyphButton("queue","Playback queue",enabled=now.queueSize>0,onClick=onQueue)
+        }
+        if(now.id.isEmpty()){EmptyLibrary("Nothing playing","Choose a track from your library.");return}
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+            if(maxWidth>maxHeight&&maxWidth>560.dp){
+                Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(24.dp)){
+                    Box(Modifier.weight(1f).fillMaxHeight(),contentAlignment=Alignment.Center){PlayerArtwork(now,state.artRevision,actions,Modifier.size(minOf(maxHeight,maxWidth/2-12.dp)))}
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=12.dp)){PlayerControls(now,actions,onQueue)}
+                }
+            }else{
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=18.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Spacer(Modifier.height(20.dp))
+                    PlayerArtwork(now,state.artRevision,actions,Modifier.widthIn(max=420.dp).fillMaxWidth().aspectRatio(1f))
+                    Spacer(Modifier.height(24.dp))
+                    PlayerControls(now,actions,onQueue)
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun PlayerArtwork(now:NowUi,revision:Int,actions:ReplayActions,modifier:Modifier){
+    Cover(now.track,revision,modifier.pointerInput(now.id){
+        var distance=0f
+        detectHorizontalDragGestures(onDragStart={distance=0f},onDragCancel={distance=0f},onDragEnd={
+            if(abs(distance)>size.width*.18f){
+                if(distance<0)actions.transport("next") else actions.transport("previous")
+            }
+            distance=0f
+        }){change,amount->change.consume();distance+=amount}
+    },large=true)
+}
+@Composable
+private fun PlayerControls(now:NowUi,actions:ReplayActions,onQueue:()->Unit){
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Text(now.title,Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=3,overflow=TextOverflow.Ellipsis)
+            now.track?.let{FormatBadge(it.formatLabel)}
+        }
+        Text(now.artist.ifBlank{"Unknown artist"},style=MaterialTheme.typography.bodyLarge,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+        now.track?.album?.takeIf{it.isNotBlank()}?.let{Text(it,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)}
+        if(now.buffering)Text("Buffering…",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+        var drag by remember(now.id){mutableStateOf<Float?>(null)}
+        var draggedId by remember(now.id){mutableStateOf(now.id)}
+        val value=drag?:ratio(now.position,now.duration)
+        Slider(value=value,onValueChange={if(drag==null)draggedId=now.id;drag=it},onValueChangeFinished={
+            val f=drag
+            if(f!=null&&now.duration>0&&draggedId==now.id)actions.seek(draggedId,(f*now.duration.toDouble()).toLong())
+            drag=null
+        },enabled=now.canSeek&&now.duration>0,modifier=Modifier.fillMaxWidth().semantics{contentDescription="Playback position"})
+        LinearProgressIndicator(progress={ratio(now.buffered,now.duration)},modifier=Modifier.fillMaxWidth().height(2.dp),color=MaterialTheme.colorScheme.secondary,trackColor=MaterialTheme.colorScheme.surfaceVariant)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+            Text(clock(drag?.let{(it*now.duration.toDouble()).toLong()}?:now.position),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(now.duration>0)clock(now.duration) else "—",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
+            GlyphButton("shuffle",if(now.shuffle)"Shuffle on" else "Shuffle off",active=now.shuffle,enabled=now.canShuffle){actions.transport("shuffle")}
+            GlyphButton("previous","Previous track",enabled=now.canPrevious){actions.transport("previous")}
+            FilledIconButton(onClick={actions.transport("play")},enabled=now.canPlay,modifier=Modifier.size(76.dp)){
+                Glyph(if(now.playing)"pause" else "play",MaterialTheme.colorScheme.onPrimary,Modifier.size(37.dp),description=if(now.playing)"Pause" else "Play")
+            }
+            GlyphButton("next","Next track",enabled=now.canNext){actions.transport("next")}
+            GlyphButton(if(now.repeat==1)"repeatOne" else "repeat",when(now.repeat){1->"Repeat one";2->"Repeat all";else->"Repeat off"},active=now.repeat!=0,enabled=now.canRepeat){actions.transport("repeat")}
+        }
+        if(now.queueSize>0)OutlinedButton(onClick=onQueue,modifier=Modifier.fillMaxWidth()){
+            Glyph("queue",MaterialTheme.colorScheme.primary,Modifier.size(20.dp));Spacer(Modifier.width(10.dp));Text("Queue · ${(now.index+1).coerceAtLeast(1)} / ${now.queueSize}")
+        }
+    }
+}
+@Composable
+private fun QueueScreen(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit){
+    val index by remember{derivedStateOf{state.now.index}}
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+    val queue=state.queue
+    LaunchedEffect(queue.isEmpty()){
+        if(queue.isNotEmpty())listState.scrollToItem(index.coerceIn(0,queue.lastIndex))
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+            GlyphButton("back","Back",onClick=onBack)
+            Column(Modifier.weight(1f)){
+                Text("Playback queue",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                Text("${queue.size} tracks",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if(queue.isEmpty())EmptyLibrary("Queue is empty","Play a collection to add tracks to your queue.")
+        else LazyColumn(Modifier.weight(1f),state=listState){
+            // Same media ID can legitimately appear more than once in a queue.
+            items(queue,key={"${it.index}/${it.id}"}){q->
+                var menu by remember{mutableStateOf(false)}
+                val active=q.index==index
+                Row(Modifier.fillMaxWidth().background(if(active)MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable{actions.jumpQueue(q.index,q.id)}.padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Text("${q.index+1}",Modifier.width(32.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Cover(q.track,state.artRevision,Modifier.size(48.dp))
+                    Column(Modifier.weight(1f)){
+                        Text(q.title,style=MaterialTheme.typography.bodyLarge,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(q.artist,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    if(active)Glyph("playing",MaterialTheme.colorScheme.primary)
+                    Box{
+                        GlyphButton("more","Queue options",enabled=state.queueEditable){menu=true}
+                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                            DropdownMenuItem(text={Text("Move up")},enabled=q.index>0,onClick={menu=false;actions.editQueue(q.index,q.id,"up")})
+                            DropdownMenuItem(text={Text("Move down")},enabled=q.index<queue.lastIndex,onClick={menu=false;actions.editQueue(q.index,q.id,"down")})
+                            DropdownMenuItem(text={Text("Remove from queue")},onClick={menu=false;actions.editQueue(q.index,q.id,"remove")})
+                        }
+                    }
+                }
+            }
+        }
+        MiniPlayer(state,actions,onOpen=onBack,onQueue=onBack)
+    }
+}
+@Composable
+private fun SourcePicker(picker:SourcePickerUi,actions:ReplayActions){
+    var query by remember{mutableStateOf("")}
+    val choices=remember(picker.choices,picker.selected,query){
+        (picker.choices.associateBy{it.id}+picker.selected.mapValues{ChatChoice(it.key,it.value)}).values
+            .filter{it.name.contains(query.trim(),ignoreCase=true)}
+            .sortedWith(compareByDescending<ChatChoice>{it.id in picker.selected}.thenBy{it.name.lowercase(Locale.ROOT)})
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+            GlyphButton("back","Cancel source selection",enabled=!picker.saving){actions.closeSources()}
+            Column(Modifier.weight(1f)){
+                Text("Music sources",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                Text("${picker.selected.size} selected",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Button(onClick={actions.saveSources()},enabled=!picker.loading&&!picker.saving){Text("Save")}
+        }
+        Text("Choose the groups or channels containing your music. Only selected histories are indexed.",Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp),singleLine=true,shape=RoundedCornerShape(18.dp),placeholder={Text("Find chat by title")},leadingIcon={Glyph("search",MaterialTheme.colorScheme.onSurfaceVariant)},trailingIcon={GlyphButton("search","Search known Telegram chats",enabled=query.isNotBlank()&&!picker.loading&&!picker.saving){actions.searchChats(query)}})
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedButton(onClick={actions.loadChats(false)},enabled=!picker.loading&&!picker.saving,modifier=Modifier.weight(1f)){Text("More chats")}
+            OutlinedButton(onClick={actions.loadChats(true)},enabled=!picker.loading&&!picker.saving,modifier=Modifier.weight(1f)){Text("Archived")}
+        }
+        if(picker.loading||picker.saving)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(picker.error.isNotBlank())Text(picker.error,Modifier.padding(16.dp),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+        if(choices.isEmpty()&&!picker.loading)Text("No matching groups or channels. Try the search button or load more chats.",Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium)
+        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=6.dp)){
+            items(choices,key={it.id}){choice->
+                val selected=choice.id in picker.selected
+                Row(Modifier.fillMaxWidth().clickable(enabled=!picker.saving){actions.toggleSource(choice)}.padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center){Glyph("folder",MaterialTheme.colorScheme.onSurfaceVariant)}
+                    Text(choice.name,Modifier.weight(1f),maxLines=3,overflow=TextOverflow.Ellipsis)
+                    Checkbox(checked=selected,onCheckedChange={actions.toggleSource(choice)},enabled=!picker.saving)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlyphButton(name:String,label:String,active:Boolean=false,enabled:Boolean=true,onClick:()->Unit){
+    IconButton(onClick=onClick,enabled=enabled,modifier=Modifier.semantics{contentDescription=label}){
+        Glyph(name,if(!enabled)MaterialTheme.colorScheme.onSurface.copy(alpha=.30f)else if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    }
+}
+// Original, resolution-independent glyphs; no icon-font or imported graphical assets.
+@Composable
+private fun Glyph(name:String,color:Color,modifier:Modifier=Modifier.size(24.dp),description:String?=null){
+    Canvas(modifier.then(if(description!=null)Modifier.semantics{contentDescription=description}else Modifier)){
+        val sx=size.width/24f;val sy=size.height/24f;val sw=minOf(sx,sy)*1.8f
+        fun p(x:Float,y:Float)=Offset(x*sx,y*sy)
+        fun line(x:Float,y:Float,xx:Float,yy:Float)=drawLine(color,p(x,y),p(xx,yy),sw,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        fun poly(vararg coords:Float,fill:Boolean=false){
+            val path=Path().apply{moveTo(coords[0]*sx,coords[1]*sy);for(i in 2 until coords.size step 2)lineTo(coords[i]*sx,coords[i+1]*sy);if(fill)close()}
+            if(fill)drawPath(path,color)else drawPath(path,color,style=Stroke(sw,cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round))
+        }
+        fun rect(x:Float,y:Float,w:Float,h:Float,fill:Boolean=false){if(fill)drawRect(color,p(x,y),Size(w*sx,h*sy))else drawRect(color,p(x,y),Size(w*sx,h*sy),style=Stroke(sw))}
+        fun circle(x:Float,y:Float,r:Float,fill:Boolean=false){if(fill)drawCircle(color,r*minOf(sx,sy),p(x,y))else drawCircle(color,r*minOf(sx,sy),p(x,y),style=Stroke(sw))}
+        when(name){
+            "play" -> poly(7f,4f,20f,12f,7f,20f,fill=true)
+            "pause" -> {rect(6f,4f,4f,16f,true);rect(14f,4f,4f,16f,true)}
+            "previous" -> {rect(4f,5f,3f,14f,true);poly(19f,5f,7f,12f,19f,19f,fill=true)}
+            "next" -> {rect(17f,5f,3f,14f,true);poly(5f,5f,17f,12f,5f,19f,fill=true)}
+            "shuffle" -> {poly(3f,5f,7f,5f,18f,19f,21f,19f);poly(17f,15f,21f,19f,17f,23f);poly(3f,19f,7f,19f,10f,15f);poly(14f,9f,18f,5f,21f,5f);poly(17f,1f,21f,5f,17f,9f)}
+            "repeat","repeatOne" -> {poly(4f,10f,4f,6f,20f,6f);poly(16f,2f,20f,6f,16f,10f);poly(20f,14f,20f,18f,4f,18f);poly(8f,14f,4f,18f,8f,22f);if(name=="repeatOne"){poly(10f,11f,12f,9f,12f,15f)}}
+            "home" -> {poly(3f,11f,12f,3f,21f,11f);poly(5f,10f,5f,21f,10f,21f,10f,15f,14f,15f,14f,21f,19f,21f,19f,10f)}
+            "music" -> {poly(9f,17f,9f,5f,20f,3f,20f,15f);circle(6.5f,18.5f,3f,true);circle(17.5f,16.5f,3f,true);line(9f,8f,20f,6f)}
+            "albums" -> {rect(3f,4f,16f,16f);line(22f,7f,22f,22f);line(6f,22f,22f,22f);circle(11f,12f,5f);circle(11f,12f,1f,true)}
+            "folder" -> poly(3f,5f,10f,5f,13f,8f,21f,8f,21f,20f,3f,20f,3f,5f)
+            "queue" -> {line(3f,5f,20f,5f);line(3f,11f,16f,11f);line(3f,17f,12f,17f);poly(17f,15f,22f,18f,17f,21f,fill=true)}
+            "back" -> {poly(10f,4f,2f,12f,10f,20f);line(3f,12f,22f,12f)}
+            "down" -> poly(5f,8f,12f,15f,19f,8f)
+            "chevron" -> poly(9f,5f,16f,12f,9f,19f)
+            "more" -> {circle(12f,5f,1.7f,true);circle(12f,12f,1.7f,true);circle(12f,19f,1.7f,true)}
+            "search" -> {circle(10f,10f,6.5f);line(15f,15f,21f,21f)}
+            "close" -> {line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
+            "plus" -> {line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
+            "sort" -> {line(3f,5f,19f,5f);line(3f,12f,15f,12f);line(3f,19f,10f,19f)}
+            "sync" -> {poly(3f,11f,5f,6f,10f,3f,16f,4f,20f,8f,20f,10f);poly(15f,9f,20f,10f,22f,5f);poly(21f,13f,19f,18f,14f,21f,8f,20f,4f,16f,4f,14f);poly(2f,19f,4f,14f,9f,15f)}
+            "playing" -> {line(5f,10f,5f,17f);line(12f,5f,12f,21f);line(19f,8f,19f,19f)}
+        }
+    }
+}

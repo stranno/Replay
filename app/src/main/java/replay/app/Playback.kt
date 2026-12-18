@@ -178,6 +178,7 @@ object Downloads {
                     r.setDataSource(f.local.path)
                     r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
                     Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null)
+                    Indexer.changed() // Refresh local artwork and embedded tags in the visible library.
                 } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} }
                 finally { runCatching{r.release()} }
             }

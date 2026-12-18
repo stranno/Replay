@@ -55,7 +55,7 @@ object Library {
     fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) { for((id,name) in topics) db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(name,account,chat,id)) }
     fun isSelected(account: Long, chat: Long) = db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=?",arrayOf("$account","$chat")).use { it.moveToFirst() }
     fun tracks(account: Long, query: String = "", playlist: Pair<Long,Long>? = null): List<Track> {
-        val args=mutableListOf("$account"); var sql="SELECT * FROM tracks WHERE account=?"
+        val args=mutableListOf("$account"); var sql="SELECT * FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)"
         if(playlist!=null) { sql+=" AND chat=? AND topic=?"; args.add("${playlist.first}"); args.add("${playlist.second}") }
         for(word in query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }) {
             val pattern="%"+word.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
@@ -65,14 +65,14 @@ object Library {
         return db.rawQuery(sql,args.toTypedArray()).use { c -> buildList { while(c.moveToNext()) add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14))) } }
     }
     data class Playlist(val chat:Long,val topic:Long,val name:String,val count:Int)
-    fun playlists(account:Long)=db.rawQuery("SELECT chat,topic,playlist,count(*) FROM tracks WHERE account=? GROUP BY chat,topic ORDER BY playlist COLLATE NOCASE",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Playlist(c.getLong(0),c.getLong(1),c.getString(2),c.getInt(3)))}}
+    fun playlists(account:Long)=db.rawQuery("SELECT chat,topic,playlist,count(*) FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat) GROUP BY chat,topic ORDER BY playlist COLLATE NOCASE",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Playlist(c.getLong(0),c.getLong(1),c.getString(2),c.getInt(3)))}}
     fun browseCount(account:Long,playlist:Pair<Long,Long>?):Int {
-        val sql="SELECT count(*) FROM tracks WHERE account=?"+if(playlist==null)"" else " AND chat=? AND topic=?"
+        val sql="SELECT count(*) FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)"+if(playlist==null)"" else " AND chat=? AND topic=?"
         val args=if(playlist==null)arrayOf("$account") else arrayOf("$account","${playlist.first}","${playlist.second}")
         return db.rawQuery(sql,args).use{c->if(c.moveToFirst())c.getInt(0) else 0}
     }
     fun browse(account:Long,playlist:Pair<Long,Long>?,start:Int,size:Int):List<Track>{
-        val args=mutableListOf("$account");var sql="SELECT * FROM tracks WHERE account=?"
+        val args=mutableListOf("$account");var sql="SELECT * FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)"
         if(playlist!=null){sql+=" AND chat=? AND topic=? ORDER BY message";args.add("${playlist.first}");args.add("${playlist.second}")}else sql+=" ORDER BY title COLLATE NOCASE,chat,message"
         sql+=" LIMIT ? OFFSET ?";args.add("$size");args.add("$start")
         return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14)))}}
@@ -84,7 +84,7 @@ object Library {
     }
     fun put(t: Track) {
         if(!isSelected(t.account,t.chat)) return
-        db.execSQL("INSERT OR IGNORE INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(t.account,t.chat,t.message,t.topic,t.playlist,t.title,t.artist,t.album,t.name,t.duration,t.mime,t.size,t.fileId,t.unique))
+        db.execSQL("INSERT OR IGNORE INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM sources WHERE account=? AND chat=?)",arrayOf(t.account,t.chat,t.message,t.topic,t.playlist,t.title,t.artist,t.album,t.name,t.duration,t.mime,t.size,t.fileId,t.unique,t.account,t.chat))
         db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
     }
     fun remove(account:Long,chat:Long,message:Long) { db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
@@ -145,6 +145,7 @@ object Indexer {
                 report(if(verify)"Verifying library…" else "Synchronizing library…")
                 for(initial in Library.sources(account)) {
                     checkSession()
+                    if(!Library.isSelected(account,initial.chat))continue
                     val topics=runCatching { Telegram.topics(initial.chat).associate { it.id to it.name } }.getOrDefault(names[account to initial.chat].orEmpty())
                     names[account to initial.chat]=topics;Library.updateTopics(account,initial.chat,topics)
                     // Finish any interrupted backfill, then scan from the head for messages added meanwhile.
@@ -192,7 +193,7 @@ object LiveIndex {
         when(update) {
             is TdApi.UpdateNewMessage -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val m=update.message; val s=Library.sources(a).firstOrNull{it.chat==m.chatId}?:return@runCatching; val topics=Indexer.names[a to s.chat].orEmpty(); trackFrom(a,m,s,topics)?.let{Library.put(it);Indexer.changed()} } } }
             is TdApi.UpdateMessageContent -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val s=Library.sources(a).firstOrNull{it.chat==update.chatId}?:return@runCatching; val m=Telegram.call(TdApi.GetMessage(update.chatId,update.messageId)) as TdApi.Message; val t=trackFrom(a,m,s,Indexer.names[a to s.chat].orEmpty()); if(t!=null)Library.put(t) else Library.remove(a,s.chat,update.messageId);Indexer.changed() } } }
-            is TdApi.UpdateDeleteMessages -> { if(!update.isPermanent)return; val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId){update.messageIds.forEach { Library.remove(a,update.chatId,it) };Indexer.changed()} } }
+            is TdApi.UpdateDeleteMessages -> { if(!update.isPermanent)return; val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId&&Library.isSelected(a,update.chatId)){update.messageIds.forEach { Library.remove(a,update.chatId,it) };Indexer.changed()} } }
         }
     }
 }

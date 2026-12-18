@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+- Introduce the original Replay Material 3 / Compose phone library, source/topic navigation, album/artist collections, cached artwork, mini and full playback views, and queue editing.
+- Keep Telegram history indexing opt-in per selected chat. Discover groups/channels by explicit chat-title search or browse main/archived chat metadata; retain chosen sources between updates. Reinforce local browse and insert source scoping, including Android Auto.
+- Add persistent appearance choices: system, light, dark, AMOLED and optional Material dynamic colors.
+- Publish metadata/artwork refreshes after completed-file extraction; display placeholders without downloading audio from the UI.
+- Preserve the Media3 playback service, streaming, adaptive prefetch, DBG, Android Auto browser, authentication, signing and update workflow.
+
+
 ## 0.1.7 — legacy media browser handshake
 
 - Permit Media3 1.6.1’s anonymous internal legacy binder probe only inside the platform media-browser bind. Authenticate the real browser separately for root, children, item and playback-item resolution; preserve existing media transport controllers.

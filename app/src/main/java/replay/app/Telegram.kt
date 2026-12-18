@@ -133,11 +133,17 @@ object Telegram {
         catch(e:InterruptedException){Thread.currentThread().interrupt();throw IOException("Request interrupted",e)}
         val obj=result.get();if(obj is TdApi.Error)throw TdException(obj.code,obj.message);return obj
     }
-    fun chats(limit:Int):List<TdApi.Chat>{
-        fun knownIds()=(call(TdApi.GetChats(TdApi.ChatListMain(),limit)) as TdApi.Chats).chatIds
+    fun chats(limit:Int,archived:Boolean=false):List<TdApi.Chat>{
+        val list:TdApi.ChatList=if(archived)TdApi.ChatListArchive() else TdApi.ChatListMain()
+        fun knownIds()=(call(TdApi.GetChats(list,limit)) as TdApi.Chats).chatIds
         var ids=knownIds()
-        while(ids.size<limit){try{call(TdApi.LoadChats(TdApi.ChatListMain(),(limit-ids.size).coerceIn(1,100)))}catch(e:TdException){if(e.code==404)break;throw e};val next=knownIds();if(next.size<=ids.size)break;ids=next}
+        while(ids.size<limit){try{call(TdApi.LoadChats(list,(limit-ids.size).coerceIn(1,100)))}catch(e:TdException){if(e.code==404)break;throw e};val next=knownIds();if(next.size<=ids.size)break;ids=next}
         return ids.map{call(TdApi.GetChat(it)) as TdApi.Chat}
+    }
+    // Explicit, local chat-title search for the source chooser. No message/history search.
+    fun findChats(query:String,limit:Int=100):List<TdApi.Chat>{
+        if(query.isBlank())return emptyList()
+        return (call(TdApi.SearchChats(query.trim(),limit)) as TdApi.Chats).chatIds.map{call(TdApi.GetChat(it)) as TdApi.Chat}
     }
     data class Topic(val id:Long,val name:String,val legacy:Boolean)
     // Compatibility adapter for modern forumTopicId and earlier messageThreadId schemas.

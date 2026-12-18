@@ -8,6 +8,26 @@ class SchemaTest(unittest.TestCase):
         for statement in SQL: self.db.execute(statement)
     def insert(self, account, chat, message, topic=1):
         self.db.execute('INSERT INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(account,chat,message,topic,'Playlist','100% Test','Artist','Album','test.flac',240,'audio/flac',1000,1,'file'))
+    def test_browse_excludes_unselected_and_other_accounts(self):
+        self.db.execute("INSERT INTO sources(account,chat,name) VALUES(1,2,'Music'),(2,4,'Other')")
+        self.insert(1,2,11); self.insert(1,4,12); self.insert(2,4,13)
+        # Exact guarded SELECT prefix shared by library and car browsing.
+        sql=re.search(r'SELECT \* FROM tracks WHERE account=\? AND EXISTS \(SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat\)', SOURCE).group()
+        self.assertEqual([(r[1],r[2]) for r in self.db.execute(sql,(1,))],[(2,11)])
+        self.db.execute("DELETE FROM sources WHERE account=1 AND chat=2")
+        self.assertEqual(self.db.execute(sql,(1,)).fetchall(),[])
+    def test_guarded_insert_after_source_removal(self):
+        sql=re.search(r'INSERT OR IGNORE INTO tracks\(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId\) SELECT [^"]+',SOURCE).group()
+        values=(1,2,3,1,'Topic','Song','Artist','Album','song.flac',120,'audio/flac',1000,1,'unique',1,2)
+        self.db.execute(sql,values)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],0)
+        self.db.execute("INSERT INTO sources(account,chat,name) VALUES(1,2,'Music')")
+        self.db.execute(sql,values)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],1)
+        self.db.execute("DELETE FROM tracks")
+        self.db.execute("DELETE FROM sources")
+        self.db.execute(sql,values)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM tracks').fetchone()[0],0)
     def test_scoped_ids(self):
         self.insert(1,2,3);self.insert(1,4,3);self.insert(2,2,3)
         self.assertEqual(self.db.execute('SELECT count(*) FROM tracks WHERE account=?',(1,)).fetchone()[0],2)
