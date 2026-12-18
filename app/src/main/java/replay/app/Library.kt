@@ -21,8 +21,8 @@ data class Track(val account: Long, val chat: Long, val message: Long, val topic
                  val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "") {
     val key get() = "$account/$chat/$message"
     val formatLabel get() = AudioFormatLabel.of(name,mime)
-    fun item(): MediaItem = MediaItem.Builder().setMediaId(key).setUri("replay://track/$key")
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).setIsPlayable(true).setIsBrowsable(false).apply { ArtCache.find(this@Track)?.let { setArtworkUri(Uri.fromFile(it)) } }.build()).build()
+    fun item(includeArtwork:Boolean=true): MediaItem = MediaItem.Builder().setMediaId(key).setUri("replay://track/$key")
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).setIsPlayable(true).setIsBrowsable(false).apply { if(includeArtwork)ArtCache.find(this@Track)?.let { setArtworkUri(Uri.fromFile(it)) } }.build()).build()
 }
 object Library {
     lateinit var app: Context; private set
@@ -66,6 +66,11 @@ object Library {
     }
     data class Playlist(val chat:Long,val topic:Long,val name:String,val count:Int)
     fun playlists(account:Long)=db.rawQuery("SELECT chat,topic,playlist,count(*) FROM tracks WHERE account=? GROUP BY chat,topic ORDER BY playlist COLLATE NOCASE",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Playlist(c.getLong(0),c.getLong(1),c.getString(2),c.getInt(3)))}}
+    fun browseCount(account:Long,playlist:Pair<Long,Long>?):Int {
+        val sql="SELECT count(*) FROM tracks WHERE account=?"+if(playlist==null)"" else " AND chat=? AND topic=?"
+        val args=if(playlist==null)arrayOf("$account") else arrayOf("$account","${playlist.first}","${playlist.second}")
+        return db.rawQuery(sql,args).use{c->if(c.moveToFirst())c.getInt(0) else 0}
+    }
     fun browse(account:Long,playlist:Pair<Long,Long>?,start:Int,size:Int):List<Track>{
         val args=mutableListOf("$account");var sql="SELECT * FROM tracks WHERE account=?"
         if(playlist!=null){sql+=" AND chat=? AND topic=? ORDER BY message";args.add("${playlist.first}");args.add("${playlist.second}")}else sql+=" ORDER BY title COLLATE NOCASE,chat,message"

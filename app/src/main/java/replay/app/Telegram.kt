@@ -81,6 +81,18 @@ object Telegram {
     }
     @Synchronized fun activityPaused(){lastPausedAt=SystemClock.elapsedRealtime()}
     @Synchronized fun activityResumed(){val now=SystemClock.elapsedRealtime();val slept=lastPausedAt>=0&&now-lastPausedAt>=1500;lastPausedAt=-1;refreshNetwork(slept||connectionState !is TdApi.ConnectionStateReady)}
+    // A media service can be opened by Android Auto without launching MainActivity.
+    // Reopen only an existing private database; never initiate an interactive login here.
+    @Synchronized fun restoreStored(context:Context):Boolean {
+        if(native!=null)return true
+        val prefs=context.applicationContext.getSharedPreferences("session",Context.MODE_PRIVATE)
+        if(prefs.getString("dbKey",null).isNullOrBlank())return false
+        val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0)
+        val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty()
+        if(id<=0||!hash.matches(Regex("[0-9a-fA-F]{32}")))return false
+        start(context,id,hash)
+        return true
+    }
     @Synchronized fun start(context:Context,id:Int,hash:String){
         if(native!=null)return
         require(id>0&&hash.matches(Regex("[0-9a-fA-F]{32}"))){"Valid Telegram API ID and hash required"}

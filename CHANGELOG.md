@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6 — Android Auto service startup and browsing
+
+- Restore the existing Telegram session from the media service without launching the phone Activity. Keep login and full history synchronization on the phone.
+- Verify the official Android Auto companion by UID and system provenance or the system Google Play services signer, in addition to existing trusted media controllers.
+- Respond immediately with two browse folders; load indexed tracks on a separate worker, using explicit bounded range folders rather than relying on unsupported car pagination. Return a bounded startup error if the account is unavailable. Omit private artwork paths from browse results.
+- DBG and ReplayAuto logcat: record service creation, controller acceptance, root and child responses and session restoration. No streaming, prefetch, or update changes.
+
 ## 0.1.5 — adaptive playback-first prefetch
 
 - Wait for actual playback progress and 15 seconds of buffered audio (or a fully buffered shorter tail) before starting one speculative download. Suspend it below 7.5 seconds, on buffering, seeking, track changes or pause; resume when safe.

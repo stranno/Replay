@@ -386,6 +386,7 @@ class PlaybackService:MediaLibraryService(){
             active?.startCacheClear(done)?:false
     }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
+    private lateinit var browser:CarBrowser
     private val handler=Handler(Looper.getMainLooper());private val worker=Executors.newSingleThreadExecutor()
     private data class PlanSpec(val current:String?,val next:List<String>,val seconds:Int,val limit:Long)
     private data class PlanRequest(val spec:PlanSpec,val gate:PrefetchPolicy.Gate,val trimSafe:Boolean)
@@ -403,31 +404,30 @@ class PlaybackService:MediaLibraryService(){
     private var lastTrimAt=0L
     private val tick=object:Runnable{override fun run(){plan();handler.postDelayed(this,500)}}
     override fun onCreate(){super.onCreate()
+        browser=CarBrowser(this);CarBrowser.trace("Playback service created");browser.restore()
         player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
         Diagnostics.attach(player)
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
         player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_LOCAL)
         val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session=MediaLibrarySession.Builder(this,player,object:MediaLibrarySession.Callback{
-            private fun folder(id:String,title:String)=MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false).build()).build()
-            override fun onGetLibraryRoot(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,params:LibraryParams?):ListenableFuture<LibraryResult<MediaItem>> = Futures.immediateFuture(LibraryResult.ofItem(folder("root","Replay"),params))
-            override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                val account=Telegram.accountId;val size=pageSize.coerceIn(1,500);val start=(page.toLong().coerceAtLeast(0)*pageSize.toLong().coerceAtLeast(1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                val children=when {
-                    account==0L -> emptyList()
-                    parentId=="root" -> (listOf(folder("all","All songs"))+Library.playlists(account).map{folder("topic/${it.chat}/${it.topic}",it.name)}).drop(start).take(size)
-                    parentId=="all" -> Library.browse(account,null,start,size).map{it.item()}
-                    parentId.startsWith("topic/") -> {val parts=parentId.split('/');val chat=parts.getOrNull(1)?.toLongOrNull();val topic=parts.getOrNull(2)?.toLongOrNull();if(chat!=null&&topic!=null)Library.browse(account,chat to topic,start,size).map{it.item()}else emptyList()}
-                    else -> emptyList()
-                }
-                return Futures.immediateFuture(LibraryResult.ofItemList(children,params))
+            override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
+                CarBrowser.trace("Connected controller: ${controller.packageName}, trusted=${controller.isTrusted}")
+                if(this@PlaybackService.browser.verifiedAuto(controller))
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                return super.onConnect(session,controller)
             }
-            override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> {
-                val item=Library.track(mediaId)?.item() ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
-                return Futures.immediateFuture(LibraryResult.ofItem(item,null))
+            override fun onGetLibraryRoot(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,params:LibraryParams?):ListenableFuture<LibraryResult<MediaItem>> {
+                CarBrowser.trace("Root requested: ${browser.packageName}")
+                return Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(),params))
             }
+            override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+                this@PlaybackService.browser.getChildren(parentId,params)
+            override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> =
+                this@PlaybackService.browser.getItem(mediaId)
             override fun onAddMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> {
                 if(Downloads.isClearing)return Futures.immediateFailedFuture(IllegalStateException("Audio cache cleanup in progress"))
+                if(controller.packageName==CarBrowser.AUTO)CarBrowser.trace("Playback items requested: ${mediaItems.size}")
                 val result=mediaItems.mapNotNull { Library.track(it.mediaId)?.item() }
                 return if(result.size==mediaItems.size)Futures.immediateFuture(result) else Futures.immediateFailedFuture(IllegalArgumentException("Unknown Replay media item"))
             }
@@ -476,7 +476,11 @@ class PlaybackService:MediaLibraryService(){
         }
         return true
     }
-    override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? = if(controllerInfo.packageName==packageName||controllerInfo.isTrusted)session else null
+    override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaLibrarySession? {
+        val accepted=browser.allowed(controllerInfo)
+        CarBrowser.trace("Service connection: ${controllerInfo.packageName}, trusted=${controllerInfo.isTrusted}, accepted=$accepted")
+        return if(accepted)session else null
+    }
     private fun plan(rebuild:Boolean=false,reset:Boolean=false){
         if(destroyed||Downloads.isClearing)return
         val current=player.currentMediaItem?.mediaId
@@ -577,6 +581,7 @@ class PlaybackService:MediaLibraryService(){
     }
     override fun onDestroy(){
         destroyed=true
+        CarBrowser.trace("Playback service destroyed");browser.close()
         if(active===this){active=null;Downloads.setPrefetchAllowed(false)}
         handler.removeCallbacksAndMessages(null)
         desired=null

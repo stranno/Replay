@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.1.5.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.1.6.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -40,7 +40,7 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 1. Install alongside Relay; verify both apps open independently. Login to Replay. Select a small music group, including a forum with two topics. Verify indexed counts and playlist membership against Telegram.
 2. Close and reopen; add audio while closed, verify incremental synchronization. Interrupt a first scan and verify it resumes. Test removal of a selected source and deletion of a message.
 3. Test MP3, FLAC, Opus and M4A. Compare initial delay with progressive and complete modes. Seek forward and backward. Test standard play/pause/previous/next and shuffle.
-4. Check the system notification and Galaxy Watch7 controls with the phone locked. Test Bluetooth, interruption by calls and unplugging headphones. Watch control is not a separate Wear OS APK. Try Android Auto browsing if available.
+4. Check the system notification and Galaxy Watch7 controls with the phone locked. Test Bluetooth, interruption by calls and unplugging headphones. Watch control is not a separate Wear OS APK. With the car parked, enable DBG, leave Replay on the phone, then open it in Android Auto. Verify that All songs and Playlists appear, that large collections can be browsed via range folders, and that selecting a song starts playback. Repeat after normal app/process closure (not Android force-stop). If browsing hangs, open Replay on the phone and copy DBG; the ReplayAuto logcat tag records service and browse events independently of DBG.
 5. Set 15 minutes of prefetch, wait for the queue to download, switch to airplane mode and verify transitions. Reconnect and verify recovery. Set a small cache target and check that playing files are not evicted. The limit is a soft target: active/protected files and in-flight allocations may temporarily exceed it; TDLib internal databases are not included.
 
 ## Known limitations / roadmap
@@ -49,4 +49,12 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 - The initial index scans message headers/history in selected chats, including non-audio headers, so it recognizes audio documents as well as native Telegram audio. Filtered searches and FTS/paging optimization are future work. Forum grouping uses the actual message topic field when available; verify on device. Old edits/deletions that TDLib does not deliver as updates are not guaranteed to be reconciled; full audit is future work.
 - Basic UI intentionally uses a native ListView and text controls. Full Spotify-style artwork screens, complete lyrics (SYLT/LRC), richer tag reader, MusicBrainz, LRCLIB, favorites, podcast classification, offline pins, history synchronization, persistent queue restoration, detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are not yet implemented.
 - Cache/prefetch behavior needs real-device stress testing, especially concurrent downloads, sparse TDLib files, reconnection, and the final storage limit. No second Media3 disk cache is used. Download priority and cache target are heuristics rather than guarantees.
-- Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. No wearable-specific UI, yet.
+- Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. The service now restores an existing login and browses the local index; initial login and full index sync still use the phone. Large collections are grouped into ranges, browse artwork is omitted, and car-specific queue expansion and voice search require further work. No wearable-specific UI, yet.
+
+
+### Future engineering notes
+
+- When playback is more mature, profile redundant GetFile queries on frequent TDLib file updates. Coalesce progress notifications or use observed file state safely, preserve the bounded fallback and compare CPU/battery and starvation metrics on mobile and Wi-Fi.
+- Investigate persistent unverified audio cache rows without removing unverified files by hand. Consider DBG wait offsets, available prefixes and startup bytes, and per-track attribution of seek and startup events.
+- Replay Watch: lightweight Wear OS companion controls for the phone session, optional tile and ongoing activity/icon; locally projected playback position and event-based synchronization. A standalone Telegram client on the watch is deferred.
+- Replay Enricher: optionally store a high-quality MP3 derivative of lossless sources, represent both as one logical track, select Original / Data saver (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. A separate Rust TDL manager GUI may eventually integrate with Enricher.
