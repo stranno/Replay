@@ -24,6 +24,9 @@ public final class ReplayAudioProcessor extends BaseAudioProcessor {
     @Override protected void onFlush(){applied=null;engine=null;channel=0;rate=inputAudioFormat.sampleRate;channels=inputAudioFormat.channelCount;}
     @Override protected void onReset(){applied=null;engine=null;rate=0;channels=0;filters=0;}
     @Override public void queueInput(ByteBuffer input){
+        // The Media3 pipeline probes processors with its shared EMPTY_BUFFER,
+        // including before allocating any output. Never copy that buffer onto itself.
+        if(!input.hasRemaining())return;
         int size=input.remaining();
         ByteBuffer output=replaceOutputBuffer(size).order(ByteOrder.nativeOrder());
         AudioDsp.Config c=config;

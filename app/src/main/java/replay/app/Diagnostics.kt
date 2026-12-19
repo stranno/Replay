@@ -42,6 +42,7 @@ object Diagnostics {
     private var searchMs:Long?=null;private var searchCount:Int?=null
     private var trackStart=0L;private var seekStart=0L;private var bufferStart=0L
     private var hadOutput=false;private var rebuffer=0;private var underruns=0
+    private var lastPlayerError="—"
     private var decoder="—";private var format="—";private var network="—";private var playerState="—"
     private var reads=0L;private var bytes=0L;private var waits=0L;private var waitMs=0L;private var seekReads=0L
     private var firstByte:Long?=null;private var requestMs:Long?=null;private var resolveMs:Long?=null
@@ -60,7 +61,7 @@ object Diagnostics {
     fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
     fun reset(){synchronized(lock){resetLocked()};Lyrics.resetDiagnostics();MetadataIndexer.resetDiagnostics();PlaybackService.resetAudioDiagnostics()}
-    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceDetail="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;lastPlayerError="—";decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceDetail="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
     private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
@@ -107,7 +108,19 @@ object Diagnostics {
             override fun onMediaItemTransition(mediaItem:androidx.media3.common.MediaItem?,reason:Int){if(mediaItem!=null)track(mediaItem.mediaId)}
             override fun onPlaybackStateChanged(state:Int){if(!enabled)return;synchronized(lock){if(!enabled)return;playerState=when(state){Player.STATE_IDLE->"IDLE";Player.STATE_BUFFERING->"BUFFERING";Player.STATE_READY->"READY";Player.STATE_ENDED->"ENDED";else->"$state"};eventLocked("Player $playerState");val t=now();if(state==Player.STATE_BUFFERING){if(bufferStart==0L){bufferStart=t;if(hadOutput&&seekStart==0L)rebuffer++}}else if(state==Player.STATE_READY){if(bufferStart!=0L){sampleLocked("Buffering",t-bufferStart);bufferStart=0};if(trackStart!=0L&&lastReady==null){lastReady=t-trackStart;sampleLocked("Transition to ready",lastReady!!)};if(seekStart!=0L){lastSeek=t-seekStart;sampleLocked("Seek to ready",lastSeek!!);eventLocked("Seek ready: $lastSeek ms");seekStart=0}}else bufferStart=0}}
             override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int){if(enabled&&reason==Player.DISCONTINUITY_REASON_SEEK)synchronized(lock){if(enabled){seekStart=now();eventLocked("Seek: ${oldPosition.positionMs} -> ${newPosition.positionMs} ms");if(player.playbackState==Player.STATE_READY){eventLocked("Seek remained ready (output latency not measured)");seekStart=0}}}}
-            override fun onPlayerError(error:androidx.media3.common.PlaybackException){event("Player error code ${error.errorCode}")}
+            override fun onPlayerError(error:androidx.media3.common.PlaybackException){
+                if(!enabled)return
+                synchronized(lock){
+                    if(!enabled)return
+                    // Bounded exception types and code locations only: do not expose
+                    // exception messages, which may contain a private path or URL.
+                    val chain=generateSequence<Throwable>(error){it.cause}.take(5).toList()
+                    val cause=chain.last()
+                    val frames=cause.stackTrace.take(4).joinToString(" <- "){"${it.className}.${it.methodName}:${it.lineNumber}"}
+                    lastPlayerError="${error.errorCode} (${error.errorCodeName}) | ${chain.joinToString(" -> "){it.javaClass.simpleName}} | $frames"
+                    eventLocked("Player error: $lastPlayerError")
+                }
+            }
         })
         player.addAnalyticsListener(object:AnalyticsListener{
             override fun onAudioDecoderInitialized(eventTime:AnalyticsListener.EventTime,decoderName:String,initializedTimestampMs:Long,initializationDurationMs:Long){if(enabled)synchronized(lock){if(enabled){decoder=decoderName;sampleLocked("Decoder init",initializationDurationMs);eventLocked("Decoder $decoderName: $initializationDurationMs ms")}}}
@@ -129,6 +142,7 @@ object Diagnostics {
                 appendLine("Quality: ${RecordingCatalog.label()} | $recordingSummary")
                 appendLine(PlaybackService.audioDebug())
                 appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")
+                appendLine("Last player error: $lastPlayerError")
                 appendLine("File: $originalName [$originalFormat] | $sourceDetail\nFormat: $format\nDecoder: $decoder")
                 appendLine("Resolve: ${ms(resolveMs)} | TDLib download call: ${ms(requestMs)}")
                 appendLine("Source open/request total: ${ms(openMs)}")

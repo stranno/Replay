@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+- Ignore empty PCM input probes before touching the output buffer, preventing self-copy of Media3’s shared empty buffer at playback startup, including with DSP bypassed.
+- Retain the last playback error in DBG with its Media3 code name, bounded exception chain and stack locations (without private exception messages).
+- Add host regression coverage for empty-buffer startup, PCM bypass, active gain and reset/reconfigure.
+
 ## 0.5.1
 - Fix a Kotlin declaration collision between the new advanced playback controller and the existing prefetch progression flag. Preserve the prefetch policy and all advanced audio features.
 
