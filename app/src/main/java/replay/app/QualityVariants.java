@@ -20,8 +20,24 @@ public final class QualityVariants {
         public double rate() { return seconds>0 && bytes>0 ? bytes*8.0/seconds : 0; }
     }
     static String norm(String text) {
-        return Normalizer.normalize(text, Normalizer.Form.NFKC).trim()
-                .replaceAll("(?U)\\s+", " ").toLowerCase(Locale.ROOT);
+        // Android's regex engine does not support Java's inline (?U) flag.
+        // Collapse Unicode whitespace directly, including NBSP, NEL and
+        // Unicode separators, and ignore leading/trailing whitespace.
+        String normalized=Normalizer.normalize(text, Normalizer.Form.NFKC).trim();
+        StringBuilder out=new StringBuilder(normalized.length());
+        boolean pendingSpace=false;
+        for(int i=0;i<normalized.length();) {
+            int cp=normalized.codePointAt(i);
+            i+=Character.charCount(cp);
+            if(Character.isWhitespace(cp)||Character.isSpaceChar(cp)||cp==0x85) {
+                pendingSpace=out.length()>0;
+            } else {
+                if(pendingSpace) out.append(' ');
+                out.appendCodePoint(cp);
+                pendingSpace=false;
+            }
+        }
+        return out.toString().toLowerCase(Locale.ROOT);
     }
     static boolean lossless(String format) {
         return Arrays.asList("FLAC","ALAC","WAV","WAVE","AIFF","AIF","APE","WV","DSF","DFF").contains(format);

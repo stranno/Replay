@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+- Fix an Android regex incompatibility that prevented the library from loading after variant grouping was introduced. Normalize Unicode whitespace without regex and retain existing metadata, caches and personal records.
+- Add Unicode normalization and grouping regression checks.
+
 ## 0.4.4
 - Add conservative recording grouping within each selected Telegram chat/topic, with High quality and Data saver selection. Keep the actual audio IDs, independent file caches and existing playback queues intact.
 - Project favorites, saved playlists and listening history/statistics through recording aliases without deleting prior physical-file records; select the appropriate variant in the phone library and Android Auto browser.

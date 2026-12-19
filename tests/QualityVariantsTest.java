@@ -8,6 +8,13 @@ public final class QualityVariantsTest {
     }
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
     public static void main(String[] args){
+        check(QualityVariants.norm("  EL\tMA\u0301S\u00A0SUCIO\u202F").equals("el más sucio"),"Unicode normalization and non-breaking spaces");
+        check(QualityVariants.norm("\u0085Foo\u2028\u2003Bar\u0085").equals("foo bar"),"Unicode separators, including NEL");
+        check(QualityVariants.norm("\u2002\t\u0085").isEmpty(),"Whitespace-only metadata");
+        check(QualityVariants.norm("Música 🎵").equals("música 🎵"),"Supplementary characters preserved");
+        var unicodeFlac=t("u1","a","\u2003El más\u00A0sucio","Marea","Álbum","song.flac","FLAC",248,40000000);
+        var unicodeMp3=t("u2","a","EL MA\u0301S\tSUCIO","MAREA","Álbum","song.mp3","MP3",248,4000000);
+        check(QualityVariants.groups(Arrays.asList(unicodeFlac,unicodeMp3)).size()==1,"Unicode variant grouping");
         var flac=t("1","a","El más sucio","Marea","Álbum","song.flac","FLAC",248,40000000);
         var mp3=t("2","a","EL MÁS SUCIO"," MAREA ","Álbum","song.mp3","MP3",249,4000000);
         var ogg=t("3","a","El más sucio","Marea","Álbum","song.ogg","OGG",248,5000000);
