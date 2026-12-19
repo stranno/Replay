@@ -540,6 +540,7 @@ class PlaybackService:MediaLibraryService(){
         fun clearCaches(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean =
             active?.startCacheClear(audio,metadata,done)?:false
         internal fun advanced():AdvancedPlayback?=active?.advancedPlayback
+        fun accountSyncIdle():Boolean=active==null||Downloads.metadataIdle()
         fun audioDebug():String=active?.advancedPlayback?.debug()?:"DSP: unavailable"
         fun resetAudioDiagnostics(){active?.advancedPlayback?.reset()}
         fun applyPersonalSettings(account:Long,selected:Set<Long>){active?.let{s->s.handler.post{

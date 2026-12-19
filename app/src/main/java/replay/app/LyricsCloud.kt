@@ -146,20 +146,25 @@ internal object LyricsCloud {
     // Called on PersonalSync's existing serialized worker, never on a playback or TDLib thread.
     fun publish(a:Long,chat:Long,id:String){
         if(!valid(a)||chat==0L)return
-        if(!Lyrics.cloudUploadSafe()){message="Waiting for playback buffer";return}
+        if(!Lyrics.cloudUploadSafe()||!PlaybackService.accountSyncIdle()||Downloads.isClearing){message="Waiting for idle playback";return}
         val p=prefs(a);p.edit().putLong("chat",chat).apply()
         val pending=p.getString("pendingHash",null)
         if(pending!=null){
-            val file=existingStage(a,pending)
-            var found:TdApi.Message?=null
-            search(a,chat,pending,{true}){m->
-                val h=header(m)
-                if(h?.hash==pending&&h.owner==id){found=m;false}else true
-            }
-            if(found!=null&&file.isFile){confirm(a,found!!);if(p.getString("pendingHash",null)==null)return}
             val mid=p.getLong("pendingId",0)
             val pendingMessage=if(mid!=0L)runCatching{Telegram.call(TdApi.GetMessage(chat,mid)) as TdApi.Message}.getOrNull()else null
-            if(pendingMessage!=null&&pendingMessage.sendingState==null){confirm(a,pendingMessage);if(p.getString("pendingHash",null)==null)return}
+            if(pendingMessage!=null&&pendingMessage.sendingState==null){
+                confirm(a,pendingMessage);if(p.getString("pendingHash",null)==null)return
+            }
+            val recent=Telegram.call(TdApi.GetChatHistory(chat,0,0,100,false)) as TdApi.Messages
+            for(m in recent.messages){
+                val h=header(m)
+                if(h?.hash==pending&&h.owner==id){confirm(a,m);if(p.getString("pendingHash",null)==null)return}
+            }
+            search(a,chat,pending,{true}){m->
+                val h=header(m)
+                if(h?.hash==pending&&h.owner==id){confirm(a,m);false}else true
+            }
+            if(p.getString("pendingHash",null)==null)return
             val state=pendingMessage?.sendingState
             if(state is TdApi.MessageSendingStatePending||
                (state !is TdApi.MessageSendingStateFailed&&System.currentTimeMillis()-p.getLong("pendingAt",0)<600000L)){
@@ -170,7 +175,7 @@ internal object LyricsCloud {
         ensure(a)
         var records=LyricStore.pending(a)
         if(records.isEmpty()){message="No pending lyrics";if(flushAccount==a)flushAccount=0;return}
-        if(records.size<64&&flushAccount!=a&&System.currentTimeMillis()-records.first().record.obtained<86400000L){
+        if(LyricStore.pendingCount(a)<MAX_BATCH&&flushAccount!=a&&System.currentTimeMillis()-records.first().record.obtained<86400000L){
             message="Collecting lyrics (${LyricStore.pendingCount(a)} pending; Sync now to upload)";return
         }
         var hash=""
@@ -189,6 +194,7 @@ internal object LyricsCloud {
             document=TdApi.InputDocument().apply{document=TdApi.InputFileLocal(file.absolutePath);thumbnail=null;disableContentTypeDetection=true}
             this.caption=TdApi.FormattedText(captionText,emptyArray())
         }
+        if(!PlaybackService.accountSyncIdle()||Downloads.isClearing)return
         // Persist the hash before submitting; the sending callback can arrive very quickly.
         p.edit().putString("pendingHash",hash).putLong("pendingAt",System.currentTimeMillis()).remove("pendingId").commit()
         ensure(a)
@@ -208,8 +214,18 @@ internal object LyricsCloud {
         if(!valid(a)||m.chatId!=prefs(a).getLong("chat",0))return
         val h=header(m)?:return
         if(h.owner!=PersonalStore.device()||h.hash!=prefs(a).getString("pendingHash",null))return
-        val file=existingStage(a,h.hash);if(!file.isFile)return
-        val records=read(a,h,file)
+        val file=existingStage(a,h.hash)
+        val records=if(file.isFile)read(a,h,file) else {
+            if(!PlaybackService.accountSyncIdle()||Downloads.isClearing)return
+            val remote=try{
+                Telegram.call(TdApi.DownloadFile(h.file.id,2,0,0,true)){!valid(a)||!PlaybackService.accountSyncIdle()||Downloads.isClearing} as TdApi.File
+            }catch(e:Exception){
+                if(a==Telegram.accountId)runCatching{Telegram.send(TdApi.CancelDownloadFile(h.file.id,false))}
+                throw e
+            }
+            if(!remote.local.isDownloadingCompleted||!valid(a))return
+            read(a,h,File(remote.local.path))
+        }
         LyricStore.acknowledge(a,records)
         clearPending(a,h.hash)
         catalogue=null

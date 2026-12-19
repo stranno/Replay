@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.5.2.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.3.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -119,8 +119,11 @@ opt-in itself remains device-local. Manual per-track timing offsets remain on th
 The live account sync dialog distinguishes connection, pending upload, last completed
 synchronization and last confirmed upload.
 
-Sync on connection/foreground, backgrounding and periodically during playback; use Sync now
-for manual refresh. Each record merges by modification timestamp with a deterministic device
+Check for remote changes on connection/foreground and approximately every five minutes
+when playback is idle. Automatic uploads coalesce local changes for up to 30 minutes
+(large backlogs may publish earlier); **Sync now** requests an immediate idle-time refresh and upload.
+Playback, seeking and prefetch take priority. Pending uploads are checked via TDLib confirmation,
+recent Saved Messages history and exact batch identity, independently of search indexing. Each record merges by modification timestamp with a deterministic device
 tie-break, so independent changes merge and a playback event is never counted twice. Concurrent
 edits to the same playlist or selected source set use the latest complete record. The local
 outbox coalesces repeated modifications to each record and acknowledges exact uploaded versions.
@@ -128,16 +131,20 @@ Each immutable document has an 8 MiB compressed / 16 MiB decoded safety limit, n
 entire history. A new installation imports older V1 snapshots and previously published V2
 batches; thereafter already seen batches are not downloaded again. Upgrade all installations
 to 0.4.0 for bidirectional V2 synchronization: 0.3.0 cannot read the new batches.
-No unrelated chats are searched. Replay does not automatically delete or compact old remote
-documents; keep them for restoration. Disabling sync does not delete previously uploaded
-documents. Remote journal checkpoint/compaction is a future improvement.
+No unrelated chats are searched. Replay automatically consolidates verified V2 personal batches
+into a compressed full checkpoint when the snapshot fits the bounded compaction policy (up to
+4 MiB decoded); larger histories retain incremental batches. Only confirmed documents whose
+records were incorporated into a verified replacement are eligible for removal. Keep the current
+checkpoint and one preceding document (prefer the previous checkpoint); concurrent changes,
+legacy V1 snapshots and lyric documents remain independent. Upgrade all devices to 0.5.3 for
+the same publication policy. Disabling sync does not delete previously uploaded documents.
 
 ### Personal lyrics cache (optional)
 
 In **More → Account sync**, enable both **Account synchronization** and **Personal lyrics cache**
 on each device. Positive downloaded lyrics are uploaded as independent, compressed
 `ReplayLyricsV2` batches (up to 256 entries, 1 MiB compressed / 4 MiB decoded).
-Small batches accumulate until 64 entries or 24 hours; use **Sync now** to flush sooner.
+Small batches accumulate until 256 entries or 24 hours; use **Sync now** to flush sooner.
 Older V1 documents remain readable and are not deleted automatically. A SHA-256 fingerprint of
 normalized title, artist, album and duration identifies the recording independently of
 audio format (differing metadata/durations may produce different fingerprints).

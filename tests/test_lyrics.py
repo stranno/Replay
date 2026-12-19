@@ -36,6 +36,8 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"tests/QualityVariantsTest.java"),
                                      str(ROOT/"tests/LyricBatchIndexTest.java"),
                                      str(ROOT/"tests/PrefixTagsTest.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/SyncPolicy.java"),
+                                     str(ROOT/"tests/SyncPolicyTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.PrefixTagsTest"],check=True)
@@ -44,6 +46,7 @@ class LyricsTest(unittest.TestCase):
             subprocess.run(["java","-cp",output,"replay.app.QualityVariantsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.AudioDspTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.SmartShuffleTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.SyncPolicyTest"],check=True)
 
 if __name__=="__main__":
     unittest.main()

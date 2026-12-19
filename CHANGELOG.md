@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+- Coalesce personal uploads, separate remote refresh from publication, and consolidate verified V2 batches into bounded checkpoints. Retain one prior document and never remove unrelated, legacy or lyric documents.
+- Resolve pending uploads through exact TDLib send confirmation, recent history and digest checks; show last scan, confirmed synchronization, upload and consolidation status. Pause account network work during playback.
+- Accumulate up to 256 downloaded lyrics before automatic publication (or 24 hours); preserve on-demand lookup and manual flush.
+- Add regression coverage for publication cadence, pruning eligibility and checkpoint restoration.
+
 ## 0.5.2
 - Ignore empty PCM input probes before touching the output buffer, preventing self-copy of Media3’s shared empty buffer at playback startup, including with DSP bypassed.
 - Retain the last playback error in DBG with its Media3 code name, bounded exception chain and stack locations (without private exception messages).

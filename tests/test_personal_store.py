@@ -61,6 +61,28 @@ class PersonalStoreTest(unittest.TestCase):
         seen=statement('INSERT OR IGNORE INTO sync_seen')
         self.db.execute(seen,(1,'v2:hash'));self.db.execute(seen,(1,'v2:hash'))
         self.assertEqual(self.db.execute('SELECT account,token FROM sync_seen').fetchall(),[(1,'v2:hash')])
+    def test_checkpoint_restores_merged_history_and_tombstones(self):
+        self.merge(1,'play:unique',100,'a','{"listened":10000}')
+        self.merge(1,'play:unique',200,'a','{"listened":25000}')
+        self.merge(1,'play:other',120,'b','{"listened":5000}')
+        self.merge(1,'playlist:id',100,'a','{"deleted":false}')
+        self.merge(1,'playlist:id',200,'b','{"deleted":true}')
+        self.merge(1,'favorite:1/2/3',100,'a','{"on":true}')
+        self.merge(2,'play:private',100,'a','{}')
+        snapshot=self.db.execute('SELECT k,updated,device,value FROM records WHERE account=1 ORDER BY k').fetchall()
+        self.db.execute('DELETE FROM records')
+        # A new device with an offline change and an older surviving backup.
+        self.merge(1,'favorite:1/2/3',300,'c','{"on":false}')
+        self.merge(1,'playlist:id',100,'a','{"deleted":false}')
+        for k,t,d,v in snapshot:
+            self.merge(1,k,t,d,v)
+        for k,t,d,v in snapshot:
+            self.merge(1,k,t,d,v)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM records WHERE k LIKE 'play:%'").fetchone()[0],2)
+        self.assertEqual(self.db.execute("SELECT value FROM records WHERE k='playlist:id'").fetchone()[0],'{"deleted":true}')
+        self.assertEqual(self.db.execute("SELECT value FROM records WHERE k='favorite:1/2/3'").fetchone()[0],'{"on":false}')
+        self.assertEqual(self.db.execute("SELECT value FROM records WHERE k='play:unique'").fetchone()[0],'{"listened":25000}')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM records WHERE account=2').fetchone()[0],0)
     def test_snapshot_option_allowlist(self):
         allowed=set(re.findall(r'Option\("([^"]+)","([^"]+)"',SYNC))
         self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','qualityMode'),('playback','gainMode'),('playback','musicSpeed'),('playback','podcastSpeed'),('playback','musicSilence'),('playback','podcastSilence'),('playback','seekBack'),('playback','seekForward'),('playback','smartShuffle'),('playback','fadePause'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('playback','lyricsMode'),('playback','lyricsLyrically'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
