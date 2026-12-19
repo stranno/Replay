@@ -77,7 +77,7 @@ internal object LyricStore {
             d.setTransactionSuccessful()
         }finally{d.endTransaction()}
     }
-    fun pending(a:Long):List<CloudLyric> = db.rawQuery("SELECT fingerprint,source,raw,quality,touched FROM remote WHERE account=? AND status='FOUND' AND cloud=0 ORDER BY touched LIMIT 16",arrayOf("$a")).use{c->
+    fun pending(a:Long):List<CloudLyric> = db.rawQuery("SELECT fingerprint,source,raw,quality,touched FROM remote WHERE account=? AND status='FOUND' AND cloud=0 ORDER BY touched LIMIT 256",arrayOf("$a")).use{c->
         buildList{
             var bytes=0
             while(c.moveToNext()){
@@ -150,6 +150,7 @@ internal object Lyrics {
         if(t.account!=Telegram.accountId)return
         val old=LyricStore.embedded(t)
         if(old?.status=="PRESENT"&&r.state!="PRESENT")return
+        if(old?.status=="ABSENT"&&r.state=="UNKNOWN")return
         LyricStore.putEmbedded(t,r)
         if(r.state=="PRESENT")embeddedHits.incrementAndGet()
         Diagnostics.event("Lyrics: embedded ${r.state.lowercase()} / $origin")

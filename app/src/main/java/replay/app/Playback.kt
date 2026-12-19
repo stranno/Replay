@@ -2,7 +2,6 @@ package replay.app
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.IBinder
 import android.os.Handler
@@ -40,8 +39,8 @@ object Downloads {
     val isClearing: Boolean get()=clearing.get()
     fun beginClear():Boolean=clearing.compareAndSet(false,true)
     fun endClear(){clearing.set(false)}
-    data class ClearReport(val cleared:Int,val alreadyCold:Int,val failed:Int) {
-        fun summary()="$cleared cleared, $alreadyCold already empty, $failed not verified"
+    data class ClearReport(val cleared:Int,val alreadyCold:Int,val failed:Int,val freed:Long,val unknown:Int,val reasons:Map<String,Int>) {
+        fun summary()="$cleared cleared, $alreadyCold already empty, $failed not verified; ${String.format(java.util.Locale.US,"%.2f",freed/1048576.0)} MiB released"+if(unknown>0)"; $unknown untracked IDs unavailable" else ""
     }
     private val pins=mutableMapOf<Int,Int>()
     private data class Transfer(val account:Long,val key:String,val id:Int,val requestedAt:Long)
@@ -51,6 +50,42 @@ object Downloads {
     @Volatile private var allowPrefetch=false
     fun setPrefetchAllowed(allowed:Boolean){allowPrefetch=allowed}
     @Volatile private var protectedIds=emptySet<Int>()
+    data class MetadataTicket(val account:Long,val id:Int,val serial:Long)
+    @Volatile private var metadata:MetadataTicket?=null
+    @Volatile private var idlePlayback=false
+    fun metadataIdle()=idlePlayback&&prefetch==null
+    fun setMetadataIdle(idle:Boolean){
+        idlePlayback=idle
+        // The metadata worker notices the gate change; any Media3 request also revokes
+        // the transfer synchronously under its existing download lock.
+    }
+    fun ownsMetadata(t:MetadataTicket)=metadata===t
+    fun beginMetadata(t:Track,f:TdApi.File,limit:Long,safe:()->Boolean):MetadataTicket?=synchronized(lock){
+        if(!safe()||isClearing||!idlePlayback||metadata!=null||prefetch!=null||f.id in pins||f.local.isDownloadingActive||f.remote.uniqueId!=t.unique)return@synchronized null
+        val ticket=MetadataTicket(t.account,f.id,System.nanoTime())
+        Library.touch(t.account,f)
+        metadata=ticket
+        try{
+            Telegram.send(TdApi.DownloadFile(f.id,2,0,limit,false)){r->
+                if(r is TdApi.Error&&ownsMetadata(ticket))Diagnostics.event("Metadata request failed: TDLib ${r.code}")
+            }
+            ticket
+        }catch(e:Exception){metadata=null;throw e}
+    }
+    fun extendMetadata(ticket:MetadataTicket,t:Track,f:TdApi.File,limit:Long,safe:()->Boolean):Boolean=synchronized(lock){
+        if(!safe()||isClearing||metadata!==ticket||ticket.account!=t.account||ticket.id!=f.id||f.id in pins||f.remote.uniqueId!=t.unique)return@synchronized false
+        Telegram.send(TdApi.DownloadFile(f.id,2,0,limit,false)){r->
+            if(r is TdApi.Error&&ownsMetadata(ticket))Diagnostics.event("Metadata range failed: TDLib ${r.code}")
+        }
+        true
+    }
+    private fun revokeMetadataLocked(){
+        val t=metadata?:return
+        metadata=null
+        if(t.account==Telegram.accountId&&t.id !in pins)runCatching{Telegram.send(TdApi.CancelDownloadFile(t.id,false))}
+    }
+    fun revokeMetadata()=synchronized(lock){revokeMetadataLocked()}
+    fun releaseMetadata(t:MetadataTicket)=synchronized(lock){if(metadata===t)revokeMetadataLocked();Unit}
     private val metadataWorker=Executors.newSingleThreadExecutor()
     private val tagged=mutableSetOf<String>()
     // Only watched demand/prefetch files. File updates are coalesced, never read or queried
@@ -83,11 +118,7 @@ object Downloads {
                         when(result.state){
                             "NEED"->next=maxOf(available+1,result.needed)
                             "READY"->{
-                                Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
-                                result.art?.let{runCatching{ArtCache.store(t,it)}}
-                                val fresh=Library.track(t.key)
-                                if(fresh!=null&&fresh.unique==t.unique) Lyrics.acceptEmbedded(fresh,result.lyrics,"prefix")
-                                Indexer.changed()
+                                MetadataExtractor.prefix(t,result)
                                 Diagnostics.event("Metadata prefix: ready at "+available+" bytes / "+(android.os.SystemClock.elapsedRealtime()-began)+" ms")
                             }
                             else->Diagnostics.event("Metadata prefix: complete-file fallback")
@@ -110,10 +141,13 @@ object Downloads {
         val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId)) as TdApi.File }.getOrNull()
         if(cached!=null && t.unique.isNotEmpty() && cached.remote.uniqueId==t.unique)return cached
         val msg=Telegram.call(TdApi.GetMessage(t.chat,t.message)) as TdApi.Message
-        return audioFile(msg) ?: throw IOException("Audio no longer available")
+        val resolved=audioFile(msg)?:throw IOException("Audio no longer available")
+        if(t.unique.isNotBlank()&&resolved.remote.uniqueId!=t.unique)throw IOException("Audio identity changed; synchronize library")
+        return resolved
     }
     fun request(t:Track,priority:Int,pin:Boolean=false,position:Long=0L,completeMode:Boolean=false):TdApi.File = synchronized(lock) {
         if(isClearing)throw IOException("Audio cache cleanup in progress")
+        revokeMetadataLocked()
         val started=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L
         val f=resolve(t)
         if(started!=0L){Diagnostics.resolved(Diagnostics.now()-started);Diagnostics.cacheAtResolve(f)}
@@ -147,6 +181,7 @@ object Downloads {
         }
     }
     fun protectWaitingRead(currentKey:String?){
+        if(!idlePlayback&&metadata!=null)revokeMetadata()
         val old=prefetch
         if(!allowPrefetch&&old!=null&&urgentCancelId!=old.id)synchronized(lock){if(!allowPrefetch)requestUrgentCancelLocked(currentKey);Unit}
     }
@@ -194,6 +229,7 @@ object Downloads {
         tags(t,f)
         return synchronized(lock){
             if(isClearing||!allowPrefetch||!stillSafe())return@synchronized null
+            revokeMetadataLocked()
             if(f.local.isDownloadingCompleted){
                 if(prefetch?.id==f.id){prefetch=null;urgentCancelId=null}
                 Library.touch(t.account,f);tags(t,f)
@@ -230,14 +266,9 @@ object Downloads {
             metadataWatches.remove(f.id)
             if(isClearing||!tagged.add(t.key+"/"+f.remote.uniqueId))return
             metadataWorker.execute {
-                val r=MediaMetadataRetriever()
-                try {
-                    r.setDataSource(f.local.path)
-                    r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
-                    Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE))
-                    Indexer.changed() // Refresh local artwork and embedded tags in the visible library.
-                } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} }
-                finally { runCatching{r.release()};runCatching{Lyrics.inspect(Library.track(t.key)?.takeIf{it.unique==t.unique&&it.size==t.size}?:t,f.local.path)} }
+                if(MetadataExtractor.complete(t,f.local.path)){
+                    Library.metadataMark(t,"READY");Indexer.changed()
+                }else synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)}
             }
         }
     }
@@ -249,7 +280,7 @@ object Downloads {
         for(c in Library.cached(account)){
             if(isClearing||!stillSafe()||account!=Telegram.accountId)return
             val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:continue
-            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique){Library.uncache(account,c.id);continue}
+            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique)continue
             files.add(f)
         }
         var total=files.sumOf{it.local.downloadedSize};var count=files.size
@@ -257,8 +288,13 @@ object Downloads {
         for(f in files){
             if(total<=limit||isClearing||!stillSafe()||account!=Telegram.accountId)break
             val ok=synchronized(lock){
-                if(isClearing||!stillSafe()||f.id in pins||f.id in demand||f.id in protectedIds||prefetch?.id==f.id||!f.local.canBeDeleted)return@synchronized false
-                val deleted=runCatching { Telegram.call(TdApi.CancelDownloadFile(f.id,false)); Telegram.call(TdApi.DeleteFile(f.id)) }.isSuccess
+                if(isClearing||!stillSafe()||metadata?.id==f.id||f.id in pins||f.id in demand||f.id in protectedIds||prefetch?.id==f.id||!f.local.canBeDeleted)return@synchronized false
+                val deleted=runCatching {
+                    if(f.local.isDownloadingActive)Telegram.call(TdApi.CancelDownloadFile(f.id,false))
+                    Telegram.call(TdApi.DeleteFile(f.id))
+                    val check=Telegram.call(TdApi.GetFile(f.id)) as TdApi.File
+                    check.remote.uniqueId==f.remote.uniqueId&&!check.local.isDownloadingActive&&!check.local.isDownloadingCompleted&&check.local.downloadedSize==0L
+                }.getOrDefault(false)
                 if(deleted)Library.uncache(account,f.id)
                 deleted
             }
@@ -285,64 +321,78 @@ object Downloads {
         val barrier=synchronized(tagged){metadataWatches.clear();metadataWorker.submit(Runnable {})}
         barrier.get(15,TimeUnit.SECONDS)
         protect(emptySet())
-        val pending=mutableListOf<Pair<Library.Cached,Boolean>>()
-        var cleared=0;var alreadyCold=0;var failed=0
+        var cleared=0;var alreadyCold=0;var failed=0;var freed=0L;var unknown=0
+        val reasons=linkedMapOf<String,Int>()
+        val handled=hashSetOf<Int>()
         fun cold(f:TdApi.File)=!f.local.isDownloadingActive&&!f.local.isDownloadingCompleted&&f.local.downloadedSize==0L&&f.local.downloadedPrefixSize==0L
-        fun verified(c:Library.Cached):TdApi.File {
+        fun get(id:Int,unique:String):TdApi.File {
             checkAccount()
-            val f=Telegram.call(TdApi.GetFile(c.id)) as TdApi.File
+            val f=Telegram.call(TdApi.GetFile(id)) as TdApi.File
             checkAccount()
-            if(c.unique.isBlank()||f.remote.uniqueId!=c.unique)throw IOException("Audio file identity no longer matches")
+            if(unique.isBlank()||f.remote.uniqueId!=unique)throw IOException("Audio file identity no longer matches")
             return f
         }
-        fun tolerateFileError(action:()->Unit){
-            try{action()}catch(e:Exception){
-                // Stop promptly for an unavailable session or a stalled TDLib request.
-                checkAccount()
-                if(e is TdRequestTimeout||e is InterruptedException)throw e
-                failed++
-            }
-        }
-        // Cancel every eligible pending download first; no prefetch may start during this pass.
-        for(c in Library.cached(account)){
-            tolerateFileError {
-                val f=verified(c)
-                val wasCold=cold(f)
-                Telegram.call(TdApi.CancelDownloadFile(f.id,false))
-                pending.add(c to wasCold)
-            }
-        }
-        // Delete only identified audio files, and remove their cache rows only after verification.
-        for((c,wasCold) in pending){
-            tolerateFileError {
-                var f=verified(c)
-                for(attempt in 0 until 3){
-                    if(!f.local.isDownloadingActive)break
-                    Thread.sleep(100)
-                    f=verified(c)
+        fun erase(original:Library.Cached,tracked:Boolean){
+            try{
+                var f=try{get(original.id,original.unique)}catch(e:Exception){
+                    if(e is TdRequestTimeout||e is InterruptedException)throw e
+                    if(!tracked){unknown++;return}
+                    val t=Library.trackByUnique(account,original.unique)?:throw IOException("Cached identity unavailable")
+                    val found=resolve(t)
+                    if(found.remote.uniqueId!=original.unique)throw IOException("Cached identity changed")
+                    found
                 }
-                if(f.local.isDownloadingActive)throw IOException("Audio download is still active")
-                if(!cold(f)){
-                    if(!f.local.canBeDeleted)throw IOException("Audio file cannot be deleted")
-                    Telegram.call(TdApi.DeleteFile(f.id))
-                    f=verified(c)
-                    for(attempt in 0 until 3){
-                        if(cold(f))break
-                        Thread.sleep(100)
-                        f=verified(c)
+                if(!handled.add(f.id)){
+                    // A stale tracked ID and a current library ID may refer to the same file.
+                    if(cold(get(f.id,original.unique)))Library.uncache(account,original.id)
+                    return
+                }
+                val id=f.id
+                val wasCold=cold(f)
+                val before=f.local.downloadedSize
+                // Cancelling a completed/non-running download is unnecessary and may fail.
+                if(f.local.isDownloadingActive){
+                    val cancel=runCatching{Telegram.call(TdApi.CancelDownloadFile(id,false))}
+                    repeat(5){if(f.local.isDownloadingActive){Thread.sleep(100);f=get(id,original.unique)}}
+                    if(f.local.isDownloadingActive){
+                        cancel.exceptionOrNull()?.let{throw it}
+                        throw IOException("Audio download still active")
                     }
+                }
+                if(!cold(f)){
+                    if(!f.local.canBeDeleted)throw IOException("TDLib file cannot be deleted")
+                    Telegram.call(TdApi.DeleteFile(id))
+                    f=get(id,original.unique)
+                    repeat(5){if(!cold(f)){Thread.sleep(100);f=get(id,original.unique)}}
                 }
                 if(!cold(f))throw IOException("TDLib did not confirm an empty local file")
                 checkAccount()
-                Library.uncache(account,c.id)
+                Library.uncache(account,original.id)
+                Library.uncache(account,id)
                 synchronized(lock){
-                    if(prefetch?.id==c.id){prefetch=null;urgentCancelId=null}
-                    demand.remove(c.id)
+                    if(prefetch?.id==id||prefetch?.id==original.id){prefetch=null;urgentCancelId=null}
+                    demand.remove(id);demand.remove(original.id)
                 }
-                if(wasCold)alreadyCold++ else cleared++
+                if(wasCold)alreadyCold++ else{cleared++;freed+=before}
+            }catch(e:Exception){
+                checkAccount()
+                if(e is TdRequestTimeout||e is InterruptedException)throw e
+                failed++
+                val reason=if(e is TdException)"TDLib ${e.code}: ${e.message?.substringAfter(": ")?.take(100)}"else e.message?.take(120)?:e.javaClass.simpleName
+                reasons[reason]=(reasons[reason]?:0)+1
             }
         }
-        return ClearReport(cleared,alreadyCold,failed)
+        val tracked=Library.cached(account)
+        val trackedIds=tracked.mapTo(hashSetOf()){it.id}
+        for(c in tracked)erase(c,true)
+        // Also check known audio IDs in selected sources, including files cached by
+        // earlier releases or TDLib before Replay registered them. Never resolve
+        // missing untracked IDs over the network, nor delete unverified files.
+        for(c in Library.audioCandidates(account)){
+            if(c.id !in trackedIds&&c.id !in handled)erase(c,false)
+        }
+        return ClearReport(cleared,alreadyCold,failed,freed,unknown,reasons)
+
     }
 
 }
@@ -541,17 +591,19 @@ class PlaybackService:MediaLibraryService(){
         if(account==0L||!Telegram.isReady()||!Downloads.beginClear())return false
         // Stop playback and discard the active queue so no background request repopulates it.
         // The library, playlist definitions, repeat/shuffle and prefetch preferences are untouched.
-        desired=null;spec=null;gate=PrefetchPolicy.Gate.IDLE;Downloads.setPrefetchAllowed(false)
+        desired=null;spec=null;gate=PrefetchPolicy.Gate.IDLE;Downloads.setPrefetchAllowed(false);Downloads.setMetadataIdle(false);MetadataIndexer.holdForColdTest()
         try{
             player.pause()
             player.stop()
             player.clearMediaItems()
             worker.execute{
                 val result=runCatching{
+                    MetadataIndexer.waitForIdle()
                     val report=Downloads.clearTracked(account)
                     Diagnostics.reset()
-                    if(report.failed==0)Diagnostics.cache(0L,0)
+                    if(report.failed==0&&report.unknown==0)Diagnostics.cache(0L,0)
                     Diagnostics.event("Audio cache cleanup: "+report.summary())
+                    report.reasons.forEach{(reason,count)->Diagnostics.event("Audio cache cleanup: $count × $reason")}
                     report
                 }
                 workerSpec=null;plannedTracks=emptyList();ids.clear();completed.clear();lastTrimAt=0
@@ -594,8 +646,9 @@ class PlaybackService:MediaLibraryService(){
         return if(accepted)session else null
     }
     private fun plan(rebuild:Boolean=false,reset:Boolean=false){
-        if(destroyed||Downloads.isClearing){Lyrics.safety(null,false,false);return}
+        if(destroyed||Downloads.isClearing){Downloads.setMetadataIdle(false);Lyrics.safety(null,false,false);return}
         val current=player.currentMediaItem?.mediaId
+        Downloads.setMetadataIdle(current==null||(!player.playWhenReady&&player.playbackState!=Player.STATE_BUFFERING))
         val maxSeconds=Library.prefs().getInt("prefetch",900)
         val limit=Library.prefs().getInt("cacheMiB",512)*1048576L
         val ready=player.playbackState==Player.STATE_READY
@@ -694,6 +747,7 @@ class PlaybackService:MediaLibraryService(){
         }
     }
     override fun onDestroy(){
+        Downloads.setMetadataIdle(false)
         destroyed=true
         CarBrowser.trace("Playback service destroyed");browser.close()
         if(active===this){active=null;Downloads.setPrefetchAllowed(false);Lyrics.safety(null,false,false)}

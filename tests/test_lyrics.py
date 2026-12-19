@@ -23,10 +23,14 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"app/src/main/java/replay/app/EmbeddedLyrics.java"),
                                      str(ROOT/"app/src/main/java/replay/app/PersonalWire.java"),
                                      str(ROOT/"app/src/main/java/replay/app/PrefixTags.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/TextRepair.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/LyricBatchIndex.java"),
+                                     str(ROOT/"tests/LyricBatchIndexTest.java"),
                                      str(ROOT/"tests/PrefixTagsTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.PrefixTagsTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.LyricBatchIndexTest"],check=True)
 
 if __name__=="__main__":
     unittest.main()

@@ -148,6 +148,7 @@ object Diagnostics {
                 appendLine("PSS: ${String.format(Locale.US,"%.1f",mem)} MiB | process CPU: ${usage?.let{String.format(Locale.US,"%.1f%%",it)}?:"—"} (one core=100%)")
                 appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
                 appendLine("Last index: $indexSummary")
+                appendLine("Metadata index: ${MetadataIndexer.debug()}")
                 appendLine(Lyrics.debug())
                 appendLine("Personal lyric cache: ${LyricsCloud.debug()}")
                 appendLine("Account sync: ${if(PersonalSync.enabled())PersonalSync.status else "disabled"}")
@@ -169,7 +170,7 @@ object Diagnostics {
     }
     private fun confirmCacheClear(activity:Activity){
         AlertDialog.Builder(activity).setTitle("Clear audio cache?")
-            .setMessage("Playback will stop and the current queue will be cleared. Replay will cancel and remove tracked audio downloads through Telegram, then reset DBG. Your session, library, playlists and settings will be kept.")
+            .setMessage("Playback will stop and the current queue will be cleared. Replay will cancel and remove tracked audio downloads through Telegram, then reset DBG. Your session, library, artwork, playlists and settings will be kept. Metadata indexing will pause until you resume it in the Sync menu or restart Replay.")
             .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
                 val progress=AlertDialog.Builder(activity).setTitle("Clearing audio cache")
                     .setMessage("Stopping downloads and verifying cached audio…").setCancelable(false).create()
@@ -178,10 +179,10 @@ object Diagnostics {
                     if(!activity.isDestroyed&&!activity.isFinishing){
                         progress.dismiss()
                         val report=result.getOrNull()
-                        val title=when{report==null->"Cache cleanup incomplete";report.failed>0->"Cache cleanup partially complete";else->"Audio cache cleared"}
+                        val title=when{report==null->"Cache cleanup incomplete";report.failed>0||report.unknown>0->"Cache cleanup partially complete";else->"Audio cache cleared"}
                         val message=when{
                             report==null->"Cleanup stopped: ${result.exceptionOrNull()?.message ?: "Unknown error"}. Some files may remain. Try again."
-                            report.failed>0->report.summary()+". DBG reset, but some files could not be verified. Check initial cache before measuring."
+                            report.failed>0||report.unknown>0->report.summary()+". DBG reset, but some files could not be verified. Check initial cache before measuring.\n"+report.reasons.entries.joinToString("\n"){(reason,count)->"$count × $reason"}
                             else->report.summary()+". DBG reset. "+(if(enabled)"Select a song again to measure a cold start." else "Enable DBG before selecting a song.")
                         }
                         AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("OK",null).show()

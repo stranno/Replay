@@ -121,7 +121,7 @@ public final class EmbeddedLyrics {
         for(int i=0;i<bytes.length;i++){out.write(bytes[i]);if(u(bytes[i])==255&&i+1<bytes.length&&bytes[i+1]==0)i++;}
         return out.toByteArray();
     }
-    private static long id3(RandomAccessFile r,Found f)throws IOException{
+    static long id3(RandomAccessFile r,Found f)throws IOException{
         byte[] header=read(r,10);int ver=u(header[3]),flags=u(header[5]),len=sync(header,6);
         long end=r.getFilePointer()+len;
         if(ver<2||ver>4||len>MAX_TAG||end>r.length()||(ver==2&&(flags&64)!=0)){f.unknown=true;return -1;}

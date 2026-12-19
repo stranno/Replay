@@ -13,7 +13,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 class ReplayApp : Application() {
-    override fun onCreate() { super.onCreate(); Library.init(this); Lyrics.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init() }
+    override fun onCreate() { super.onCreate(); Library.init(this); Lyrics.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init(); MetadataIndexer.init() }
 }
 data class Source(val chat: Long, val name: String, val checkpoint: Long, val cursor: Long, val high: Long)
 data class Track(val account: Long, val chat: Long, val message: Long, val topic: Long, val playlist: String,
@@ -29,7 +29,7 @@ object Library {
     private lateinit var helper: SQLiteOpenHelper
     fun init(c: Context) {
         app = c.applicationContext
-        helper = object : SQLiteOpenHelper(app,"library.db",null,2) {
+        helper = object : SQLiteOpenHelper(app,"library.db",null,3) {
 
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL("CREATE TABLE sources(account INTEGER, chat INTEGER, name TEXT, checkpoint INTEGER DEFAULT 0, cursor INTEGER DEFAULT 0, high INTEGER DEFAULT 0, PRIMARY KEY(account,chat))")
@@ -37,22 +37,49 @@ object Library {
                 db.execSQL("CREATE INDEX tracks_playlist ON tracks(account,chat,topic,message)")
                 db.execSQL("CREATE INDEX tracks_title ON tracks(account,title COLLATE NOCASE)")
                 db.execSQL("CREATE TABLE cache(account INTEGER, fileId INTEGER, uniqueId TEXT, touched INTEGER, PRIMARY KEY(account,fileId))")
+                createMetadata(db)
             }
-            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT DEFAULT ''") }
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                if(oldVersion<2)db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT DEFAULT ''")
+                if(oldVersion<3){
+                    createMetadata(db)
+                    // Repair existing rows as well as future Telegram/embedded imports.
+                    val columns=arrayOf("title","artist","album","name","genre","playlist")
+                    db.rawQuery("SELECT rowid,title,artist,album,name,genre,playlist FROM tracks",null).use{c->
+                        while(c.moveToNext()){
+                            val values=ContentValues()
+                            for(i in columns.indices){val old=c.getString(i+1)?:continue;val fixed=TextRepair.clean(old);if(fixed!=old)values.put(columns[i],fixed)}
+                            if(values.size()>0)db.update("tracks",values,"rowid=?",arrayOf(c.getLong(0).toString()))
+                        }
+                    }
+                }
+            }
         }
         helper.setWriteAheadLoggingEnabled(true)
     }
+    private fun createMetadata(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE metadata_status(account INTEGER,chat INTEGER,message INTEGER,uniqueId TEXT,state TEXT,retry INTEGER,PRIMARY KEY(account,chat,message))")
+    }
     private val db get() = helper.writableDatabase
+    private fun readTrack(c:android.database.Cursor)=Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15))
+    fun metadataNext(account:Long):Track? = db.rawQuery("SELECT t.* FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND t.uniqueId<>'' AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat) AND (m.state IS NULL OR (m.state='RETRY' AND m.retry<=?)) ORDER BY COALESCE(m.retry,0),t.chat,t.message LIMIT 1",arrayOf("$account","${System.currentTimeMillis()}")).use{if(it.moveToFirst())readTrack(it)else null}
+    fun metadataMark(t:Track,state:String,retry:Long=0){
+        db.execSQL("INSERT OR REPLACE INTO metadata_status SELECT account,chat,message,uniqueId,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=? AND (?='READY' OR NOT EXISTS (SELECT 1 FROM metadata_status m WHERE m.account=tracks.account AND m.chat=tracks.chat AND m.message=tracks.message AND m.uniqueId=tracks.uniqueId AND m.state='READY'))",arrayOf(state,retry,t.account,t.chat,t.message,t.unique,state))
+    }
+    fun metadataCounts(account:Long):String = db.rawQuery("SELECT COALESCE(m.state,'PENDING'),count(*) FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat) GROUP BY COALESCE(m.state,'PENDING')",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(c.getString(0).lowercase()+" "+c.getInt(1))}.joinToString(" / ").ifBlank{"empty"}}
+    fun retryMetadata(account:Long){db.delete("metadata_status","account=? AND state<>'READY'",arrayOf("$account"))}
+    fun trackByUnique(account:Long,unique:String):Track?=db.rawQuery("SELECT * FROM tracks WHERE account=? AND uniqueId=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat) LIMIT 1",arrayOf("$account",unique)).use{if(it.moveToFirst())readTrack(it)else null}
+
     fun sources(account: Long): List<Source> = db.rawQuery("SELECT chat,name,checkpoint,cursor,high FROM sources WHERE account=? ORDER BY name",arrayOf(account.toString())).use { c -> buildList { while(c.moveToNext()) add(Source(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4))) } }
     fun select(account: Long, selected: Map<Long,String>) {
         val d=db; d.beginTransaction(); try {
-            for(s in sources(account)) if(s.chat !in selected) { d.delete("tracks","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("sources","account=? AND chat=?",arrayOf("$account","${s.chat}")) }
-            for((id,name) in selected) { d.execSQL("INSERT OR IGNORE INTO sources(account,chat,name) VALUES(?,?,?)",arrayOf(account,id,name)); d.execSQL("UPDATE sources SET name=? WHERE account=? AND chat=?",arrayOf(name,account,id)) }
+            for(s in sources(account)) if(s.chat !in selected) { d.delete("metadata_status","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("tracks","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("sources","account=? AND chat=?",arrayOf("$account","${s.chat}")) }
+            for((id,name) in selected) { d.execSQL("INSERT OR IGNORE INTO sources(account,chat,name) VALUES(?,?,?)",arrayOf(account,id,TextRepair.clean(name))); d.execSQL("UPDATE sources SET name=? WHERE account=? AND chat=?",arrayOf(TextRepair.clean(name),account,id)) }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
     }
     fun resetCheckpoints(account:Long){db.execSQL("UPDATE sources SET checkpoint=0,cursor=0,high=0 WHERE account=?",arrayOf(account))}
-    fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) { for((id,name) in topics) db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(name,account,chat,id)) }
+    fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) { for((id,name) in topics) db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(TextRepair.clean(name),account,chat,id)) }
     fun isSelected(account: Long, chat: Long) = db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=?",arrayOf("$account","$chat")).use { it.moveToFirst() }
     fun tracks(account: Long, query: String = "", playlist: Pair<Long,Long>? = null): List<Track> {
         val args=mutableListOf("$account"); var sql="SELECT * FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)"
@@ -82,12 +109,13 @@ object Library {
         if(p[0]!=Telegram.accountId || !isSelected(p[0],p[1])) return null
         return db.rawQuery("SELECT * FROM tracks WHERE account=? AND chat=? AND message=?",p.map{it.toString()}.toTypedArray()).use { c -> if(!c.moveToFirst()) null else Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15)) }
     }
-    fun put(t: Track) {
+    fun put(original: Track) {
+        val t=original.copy(title=TextRepair.clean(original.title),artist=TextRepair.clean(original.artist),album=TextRepair.clean(original.album),name=TextRepair.clean(original.name),genre=TextRepair.clean(original.genre),playlist=TextRepair.clean(original.playlist))
         if(!isSelected(t.account,t.chat)) return
         db.execSQL("INSERT OR IGNORE INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM sources WHERE account=? AND chat=?)",arrayOf(t.account,t.chat,t.message,t.topic,t.playlist,t.title,t.artist,t.album,t.name,t.duration,t.mime,t.size,t.fileId,t.unique,t.account,t.chat))
         db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,genre=CASE WHEN uniqueId<>? THEN '' ELSE genre END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
     }
-    fun remove(account:Long,chat:Long,message:Long) { db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
+    fun remove(account:Long,chat:Long,message:Long) { db.delete("metadata_status","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
     fun page(account:Long,s:Source,rows:List<Track>,cursor:Long,high:Long,finished:Boolean) {
         val d=db; d.beginTransaction(); try { if(isSelected(account,s.chat)) {
             rows.forEach(::put)
@@ -96,11 +124,12 @@ object Library {
         };d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
     fun updateTags(t:Track,title:String?,artist:String?,album:String?,duration:Int,lyrics:String?,genre:String?=null) {
-        val v=ContentValues(); if(!title.isNullOrBlank())v.put("title",title); if(!artist.isNullOrBlank())v.put("artist",artist); if(!album.isNullOrBlank())v.put("album",album); if(duration>0)v.put("duration",duration); if(!lyrics.isNullOrBlank())v.put("lyrics",lyrics); if(!genre.isNullOrBlank())v.put("genre",genre)
+        val v=ContentValues(); if(!title.isNullOrBlank())v.put("title",TextRepair.clean(title)); if(!artist.isNullOrBlank())v.put("artist",TextRepair.clean(artist)); if(!album.isNullOrBlank())v.put("album",TextRepair.clean(album)); if(duration>0)v.put("duration",duration); if(!lyrics.isNullOrBlank())v.put("lyrics",lyrics); if(!genre.isNullOrBlank())v.put("genre",TextRepair.clean(genre))
         if(v.size()>0) db.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique))
     }
     data class Cached(val id:Int,val unique:String,val touched:Long)
     fun touch(account:Long,file:TdApi.File) { db.execSQL("INSERT OR REPLACE INTO cache VALUES(?,?,?,?)",arrayOf(account,file.id,file.remote.uniqueId,System.currentTimeMillis())) }
+    fun audioCandidates(account:Long)=db.rawQuery("SELECT DISTINCT fileId,uniqueId FROM tracks WHERE account=? AND uniqueId<>'' AND fileId>0 AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Cached(c.getInt(0),c.getString(1),0))}}
     fun cached(account:Long) = db.rawQuery("SELECT fileId,uniqueId,touched FROM cache WHERE account=? ORDER BY touched",arrayOf("$account")).use { c -> buildList { while(c.moveToNext())add(Cached(c.getInt(0),c.getString(1),c.getLong(2))) } }
     fun uncache(account:Long,id:Int){db.delete("cache","account=? AND fileId=?",arrayOf("$account","$id"))}
     fun prefs() = app.getSharedPreferences("playback",Context.MODE_PRIVATE)
@@ -199,23 +228,58 @@ object LiveIndex {
 }
 
 object ArtCache {
-    private fun path(t:Track):java.io.File {
-        val dir=java.io.File(Library.app.cacheDir,"art-${t.account}").apply{mkdirs()}
-        val key=java.security.MessageDigest.getInstance("SHA-256").digest((t.unique.ifBlank{t.key}).toByteArray()).joinToString(""){"%02x".format(it)}
-        return java.io.File(dir,"$key.jpg")
+    private val pointers=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private fun hash(bytes:ByteArray):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hex="0123456789abcdef"
+        return buildString(64){for(b in digest){val n=b.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}
     }
-    fun find(t:Track)=path(t).takeIf{it.isFile}
+    private fun identity(t:Track)=hash(t.unique.ifBlank{t.key}.toByteArray(Charsets.UTF_8))
+    private fun root(t:Track)=java.io.File(Library.app.filesDir,"art-v2-${t.account}")
+    private fun link(t:Track)=java.io.File(java.io.File(root(t),"links"),identity(t))
+    private fun albumLink(t:Track):java.io.File?{
+        if(t.album.isBlank()||t.artist.isBlank())return null
+        val key=hash((t.artist.trim().lowercase(java.util.Locale.ROOT)+"\u0000"+t.album.trim().lowercase(java.util.Locale.ROOT)).toByteArray(Charsets.UTF_8))
+        return java.io.File(java.io.File(root(t),"albums"),key)
+    }
+    private fun image(t:Track,key:String)=java.io.File(java.io.File(root(t),"images"),"$key.jpg")
+    private fun legacy(t:Track)=java.io.File(java.io.File(Library.app.cacheDir,"art-${t.account}"),identity(t)+".jpg")
+    private fun linked(t:Track,f:java.io.File?):java.io.File?=runCatching{
+        val pointerFile=f?:return@runCatching null
+        val path=pointerFile.absolutePath
+        val key=pointers[path]?:pointerFile.takeIf{it.isFile&&it.length()==64L}?.readText()?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?.also{
+            if(pointers.size>40000)pointers.clear()
+            pointers[path]=it
+        }?:return@runCatching null
+        image(t,key).takeIf{it.isFile}
+    }.getOrNull()
+    fun find(t:Track)=linked(t,link(t))?:legacy(t).takeIf{it.isFile}?:linked(t,albumLink(t))
+    private fun atomic(dest:java.io.File,bytes:ByteArray){
+        dest.parentFile?.mkdirs()
+        val tmp=java.io.File(dest.parentFile,dest.name+".tmp")
+        try{tmp.writeBytes(bytes);check(tmp.renameTo(dest)){"Artwork write failed"}}finally{tmp.delete()}
+    }
+    @Synchronized fun migrate(t:Track){
+        val old=legacy(t);if(old.isFile&&linked(t,link(t))==null&&old.length() in 1L..4L*1048576)store(t,old.readBytes())
+    }
     @Synchronized fun store(t:Track,data:ByteArray){
-        val dest=path(t);if(dest.exists())return
+        if(t.account!=Telegram.accountId||Library.track(t.key)?.unique!=t.unique)return
         val opt=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
         android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opt)
         if(opt.outWidth<=0||opt.outHeight<=0)return
         var sample=1;while(maxOf(opt.outWidth,opt.outHeight)/sample>512)sample*=2
         opt.inJustDecodeBounds=false;opt.inSampleSize=sample
         val bmp=android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opt)?:return
-        val tmp=java.io.File(dest.parentFile,dest.name+".tmp")
-        try{tmp.outputStream().use{bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,it)};tmp.renameTo(dest)}finally{bmp.recycle();tmp.delete()}
+        val bytes=try{java.io.ByteArrayOutputStream().use{check(bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,it));it.toByteArray()}}finally{bmp.recycle()}
+        val key=hash(bytes);val dest=image(t,key)
+        if(!dest.isFile)atomic(dest,bytes)
+        val pointer=key.toByteArray(Charsets.US_ASCII)
+        val trackLink=link(t)
+        atomic(trackLink,pointer);pointers[trackLink.absolutePath]=key
+        val fresh=Library.track(t.key)?.takeIf{it.unique==t.unique}?:return
+        albumLink(fresh)?.let{if(linked(fresh,it)==null){atomic(it,pointer);pointers[it.absolutePath]=key}}
+        legacy(t).delete()
         val files=dest.parentFile?.listFiles()?.filter{it.extension=="jpg"}?.sortedBy{it.lastModified()}.orEmpty();var total=files.sumOf{it.length()}
-        for(f in files){if(total<=128*1048576L)break;val length=f.length();if(f.delete())total-=length}
+        for(f in files){if(total<=256*1048576L)break;if(f==dest)continue;val length=f.length();if(f.delete())total-=length}
     }
 }

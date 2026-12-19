@@ -123,13 +123,34 @@ object PersonalSync {
                 status=sync(a)
                 if(status=="Synchronized"){
                     local(a).edit().putLong("lastConfirmed",System.currentTimeMillis()).apply()
-                    if(LyricsCloud.enabled())try{
-                        LyricsCloud.publish(a,local(a).getLong("savedChat",0),PersonalStore.device())
-                    }catch(e:Exception){LyricsCloud.failure(e)}
                 }
+                // Independent outboxes: an unconfirmed personal history upload must not
+                // indefinitely prevent the separately enabled lyrics cache from flushing.
+                if(LyricsCloud.enabled())try{
+                    LyricsCloud.publish(a,local(a).getLong("savedChat",0),PersonalStore.device())
+                }catch(e:Exception){LyricsCloud.failure(e)}
             }
             catch(e:Exception){status="Pending: ${e.message?.take(160)?:e.javaClass.simpleName}";PersonalStore.worker.execute{if(a==Telegram.accountId)runCatching{PersonalStore.reload(a);PersonalStore.changed()}}}
             finally{running.set(false);if(again.getAndSet(false))request(true)}
+        }
+    }
+    fun sendError(m:TdApi.Message):String{
+        val state=m.sendingState?:return "Unknown send error"
+        fun value(o:Any,name:String)=runCatching{o.javaClass.getField(name).get(o)}.getOrNull()
+        val error=value(state,"error") as? TdApi.Error
+        return if(error!=null)"TDLib ${error.code}: ${error.message.take(100)}"
+        else "TDLib ${value(state,"errorCode")?:"—"}: ${value(state,"errorMessage")?.toString()?.take(100)?:state.javaClass.simpleName}"
+    }
+    fun failed(m:TdApi.Message){
+        val content=m.content as? TdApi.MessageDocument?:return
+        val a=Telegram.accountId;if(a==0L)return
+        worker.execute{
+            if(a!=Telegram.accountId)return@execute
+            if(LyricsCloud.matches(m))LyricsCloud.failed(a,m)
+            else if(m.chatId==local(a).getLong("savedChat",0)&&content.caption.text.startsWith("$MARKER ")){
+                status="Telegram rejected account upload: ${sendError(m)}"
+                Diagnostics.event("Account sync: $status")
+            }
         }
     }
     fun sent(m:TdApi.Message){
@@ -156,7 +177,8 @@ object PersonalSync {
         if(parts.size!=3||parts[0]!=MARKER||parts[1]!=id||parts[2]!=p.getString("pendingV2Hash",null)||!parts[2].matches(Regex("[0-9a-f]{64}")))return
         val hash=parts[2]
         if(content.document.fileName!="replay-personal-$id-$hash.json.gz")return
-        val dir=File(app.cacheDir,"replay-personal-v2-out/$a/$id/$hash")
+        val persistent=File(app.filesDir,"replay-personal-v2-out/$a/$id/$hash")
+        val dir=if(File(persistent,content.document.fileName).isFile)persistent else File(app.cacheDir,"replay-personal-v2-out/$a/$id/$hash")
         val file=File(dir,content.document.fileName)
         if(!file.isFile||file.length() !in 1L..MAX_COMPRESSED.toLong())return
         val raw=PersonalWire.read(file,MAX_BYTES);require(PersonalWire.digest(raw)==hash)
@@ -257,11 +279,17 @@ object PersonalSync {
         }.get()
         val pendingHash=p.getString("pendingV2Hash",null)
         val pending=p.getLong("pendingV2",0L)
-        val output=File(app.cacheDir,"replay-personal-v2-out/$a/$id")
+        val output=File(app.filesDir,"replay-personal-v2-out/$a/$id")
         if(pendingHash!=null&&!PersonalStore.seen(a,"v2:$pendingHash")){
-            val state=if(pending!=0L)runCatching{(Telegram.call(TdApi.GetMessage(chat,pending)) as TdApi.Message).sendingState}.getOrNull()else null
-            if(state is TdApi.MessageSendingStatePending||
-                (state !is TdApi.MessageSendingStateFailed&&System.currentTimeMillis()-p.getLong("pendingV2At",0)<120000L))return "Waiting for Telegram upload"
+            val pendingMessage=if(pending!=0L)runCatching{Telegram.call(TdApi.GetMessage(chat,pending)) as TdApi.Message}.getOrNull()else null
+            if(pendingMessage!=null&&pendingMessage.sendingState==null)confirmSent(a,pendingMessage)
+            if(!PersonalStore.seen(a,"v2:$pendingHash")){
+                val state=pendingMessage?.sendingState
+                val age=(System.currentTimeMillis()-p.getLong("pendingV2At",0)).coerceAtLeast(0)
+                if(state is TdApi.MessageSendingStatePending||
+                    (state !is TdApi.MessageSendingStateFailed&&age<600000L))return "Waiting for Telegram upload (${age/1000}s)"
+                if(state is TdApi.MessageSendingStateFailed&&pendingMessage!=null)Diagnostics.event("Account upload failed: ${sendError(pendingMessage)}")
+            }
         }
         p.edit().remove("pendingV2").remove("pendingV2Hash").remove("pendingV2At").apply()
         output.deleteRecursively()

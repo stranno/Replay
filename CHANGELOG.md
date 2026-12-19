@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+- Enrich the selected-source metadata index independently of playback with bounded, preemptible Wi-Fi prefix requests and persistent progress; add ID3v2 metadata and artwork extraction.
+- Repair reversible UTF-8 mojibake in existing and newly imported text fields, deduplicate persistent artwork thumbnails and preserve them when audio cache is cleared.
+- Verify audio cache cleanup against tracked and known library IDs; recover stale tracked identities safely, skip redundant cancellation of completed files, report released bytes and failure reasons, and suspend metadata indexing during cold tests.
+- Batch up to 256 downloaded lyrics in compressed V2 documents with a compact caption index and a cached catalogue; retain V1 compatibility and previously saved documents.
+- Persist pending upload files, report Telegram send failures and recover confirmed sends without relying solely on search indexing. Keep lyric and personal outboxes independent.
+- Add host tests for ID3v2, Unicode repair, metadata identity scoping and lyric batch index.
+
 ## 0.4.1
 - Read native FLAC and first-stream Vorbis/Opus tags from TDLib-verified prefix bytes, with event-driven retries at required byte boundaries, early artwork/genre/title/artist/album and FLAC duration, and completed-file fallback. No additional audio requests.
 - Add opt-in per-account compressed personal lyrics cache in Saved Messages, on-demand fingerprint lookup, precision-aware merging, exact confirmed acknowledgements and positive-cache migration. Preserve embedded-first policy and playback safeguards.

@@ -36,6 +36,19 @@ public final class PrefixTagsTest {
         c.write(comments(tags));if(!opus)c.write(1);
         page(o,c.toByteArray(),1,0);return o.toByteArray();
     }
+    private static void id3Frame(ByteArrayOutputStream o,String id,byte[] bytes)throws Exception{
+        o.write(utf(id));int n=bytes.length;
+        o.write(n>>24);o.write(n>>16);o.write(n>>8);o.write(n);o.write(0);o.write(0);o.write(bytes);
+    }
+    private static byte[] id3()throws Exception{
+        ByteArrayOutputStream body=new ByteArrayOutputStream();
+        id3Frame(body,"TIT2",new byte[]{0,'E','l',' ','m',(byte)0xE1,'s'});
+        id3Frame(body,"TALB",new byte[]{3,'A','l','b','u','m'});
+        id3Frame(body,"APIC",new byte[]{0,'i','m','a','g','e','/','j','p','e','g',0,3,0,1,2,3});
+        byte[] b=body.toByteArray();ByteArrayOutputStream o=new ByteArrayOutputStream();
+        o.write(new byte[]{'I','D','3',3,0,0,0,0,(byte)(b.length>>7),(byte)(b.length&127)});o.write(b);
+        return o.toByteArray();
+    }
     public static void main(String[] args)throws Exception{
         File f=File.createTempFile("replay-prefix",".bin");
         try{
@@ -58,7 +71,17 @@ public final class PrefixTagsTest {
                 check(r.state.equals("READY")&&r.title.equals("Ogg")&&r.lyrics.state.equals("PRESENT"),"Ogg metadata");
             }
             Files.write(f.toPath(),utf("ID3abc"));
-            check(PrefixTags.scan(f,6).state.equals("FALLBACK"),"ID3 trailer fallback");
+            check(PrefixTags.scan(f,6).state.equals("NEED"),"ID3 header needs more");
+            byte[] id3=id3();Files.write(f.toPath(),id3);
+            check(PrefixTags.scan(f,id3.length-1).state.equals("NEED"),"ID3 sparse tag");
+            r=PrefixTags.scan(f,id3.length);
+            check(r.state.equals("READY")&&r.title.equals("El más")&&r.album.equals("Album"),"ID3v2 metadata");
+            check(java.util.Arrays.equals(r.art,new byte[]{1,2,3}),"ID3 artwork");
+            check(r.lyrics.state.equals("UNKNOWN"),"ID3 trailer not verified");
+            check(TextRepair.clean("El mÃ¡s sucio de los nombres").equals("El más sucio de los nombres"),"mojibake repair");
+            check(TextRepair.clean("Niño — Αθήνα — 東京 — 😀").equals("Niño — Αθήνα — 東京 — 😀"),"valid Unicode preserved");
+            check(TextRepair.clean("Itâ€™s mÃƒÂ¡s").equals("It’s más"),"CP1252 and double misencoding");
+            check(TextRepair.clean("SÃO Ã").equals("SÃO Ã"),"isolated legitimate character");
             byte[] broken=flac.clone();broken[4]=4;Files.write(f.toPath(),broken);
             check(PrefixTags.scan(f,broken.length).state.equals("FALLBACK"),"invalid STREAMINFO");
         }finally{f.delete();}

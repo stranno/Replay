@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.4.1.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.4.2.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -22,13 +22,26 @@ per-track timing offset. Timings are taken from the file/provider rather than es
 
 Choose **More → Lyrics** to enable manual lookup, automatic Wi-Fi lookup, or automatic lookup
 on any network. The default is embedded-only. A bounded metadata reader checks the actual
-contiguous downloaded prefix of native FLAC and first-stream Vorbis/Opus, extracting tags
-and artwork when available before the audio transfer completes. It never trusts a sparse
-file's apparent length or reads unverified bytes. TDLib file updates advance inspection
-without extra GetFile requests. Unsupported, ambiguous or oversized metadata uses the
-completed-file reader (including ID3 and MP4); unverified metadata never triggers an
-online lookup. Ogg files without a known duration may still need completed-file metadata.
-No additional audio downloads are started for lyrics.
+contiguous downloaded prefix of native FLAC, first-stream Vorbis/Opus and leading ID3v2.
+It never trusts a sparse file's apparent length or reads unverified bytes. During playback,
+TDLib file updates advance inspection without extra GetFile requests. Unsupported, ambiguous
+or oversized metadata uses completed-file inspection; a missing ID3v2 lyric is not proof of
+absence because trailing tags can exist. Unverified metadata never triggers an online lookup.
+
+The separate metadata indexer enriches only selected music sources while Replay is in the
+foreground, connected to Wi-Fi and not actively playing. It requests one low-priority prefix
+at a time (64 KiB initially, up to 8 MiB per track), preempted by playback. It persists tags
+and records deferred formats that require normal completed-file inspection. The Sync menu
+shows progress and can resume/retry indexing. Artwork is kept separately from audio as
+content-addressed thumbnails (256 MiB budget), with artist/album fallback and migration
+of legacy thumbnails. Text fields are repaired conservatively for reversible UTF-8 mojibake,
+including previously indexed tracks. Audio files on Telegram are never rewritten.
+
+**DBG → Clear audio cache + reset statistics** pauses the metadata indexer until explicitly
+resumed or Replay is restarted, verifies tracked and known selected-source audio IDs, and
+reports released bytes and failed/unavailable identities. The library, artwork and lyrics
+remain intact. Always check the initial cache state in a cold-start report.
+
 When enabled, online lookups follow the existing audio prefetch window and are gated by
 playback readiness and buffer safety. Automatic lookups skip podcasts. The separate online
 text cache retains up to 32 MiB of provider lyrics per account, with negative-result and
@@ -71,12 +84,15 @@ documents. Remote journal checkpoint/compaction is a future improvement.
 
 In **More → Account sync**, enable both **Account synchronization** and **Personal lyrics cache**
 on each device. Positive downloaded lyrics are uploaded as independent, compressed
-`ReplayLyricsV1` batches (up to 16 entries, bounded by 2 MiB compressed / 4 MiB decoded).
-Existing downloaded cache entries are eligible for upload. A SHA-256 fingerprint of
+`ReplayLyricsV2` batches (up to 256 entries, 1 MiB compressed / 4 MiB decoded).
+Small batches accumulate until 64 entries or 24 hours; use **Sync now** to flush sooner.
+Older V1 documents remain readable and are not deleted automatically. A SHA-256 fingerprint of
 normalized title, artist, album and duration identifies the recording independently of
 audio format (differing metadata/durations may produce different fingerprints).
-Search only the account's Saved Messages for a short index token, then validate the full
-fingerprint, account, provider, time precision and payload digest. No whole-library
+Search only the account's Saved Messages. V2 captions contain a compact Bloom index
+and are cached as a lightweight local catalogue; only candidate batches are downloaded.
+The index can have false positives, so validate the full fingerprint, account, provider,
+time precision and payload digest before using any lyric. V1 still uses exact caption tokens. No whole-library
 download at startup: restore a matching batch when needed, before external provider lookup.
 A local result can be used immediately; a lower-precision result can be upgraded from
 the personal cache. Prefer higher timing precision, then newer results. Remote imports

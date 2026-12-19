@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Locale;
 
-/** Read native FLAC and first-stream Vorbis/Opus metadata from a verified contiguous prefix.
+/** Read native FLAC, leading ID3v2 and first-stream Vorbis/Opus metadata from a verified contiguous prefix.
  * File length alone is not evidence that bytes have arrived: TDLib can create sparse files.
  * Other containers and malformed/oversized metadata always fall back to complete-file inspection. */
 public final class PrefixTags {
@@ -58,6 +58,7 @@ public final class PrefixTags {
             byte[] magic=r.read(4);
             if(eq(magic,0,"fLaC"))flac(r,tags);
             else if(eq(magic,0,"OggS")){r.f.seek(0);ogg(r,tags);}
+            else if(eq(magic,0,"ID3")){r.f.seek(0);id3(r,tags);return new Result("READY",0,tags);}
             else return new Result("FALLBACK",0,new Tags());
             if(tags.lyrics.unknown&&!tags.lyrics.present)return new Result("FALLBACK",0,new Tags());
             return new Result("READY",0,tags);
@@ -73,6 +74,77 @@ public final class PrefixTags {
     private static boolean eq(byte[] b,int at,String s){
         byte[] p=s.getBytes(StandardCharsets.US_ASCII);if(at+p.length>b.length)return false;
         for(int i=0;i<p.length;i++)if(b[at+i]!=p[i])return false;return true;
+    }
+    private static int sync(byte[] b,int at)throws IOException{
+        int n=0;
+        for(int i=at;i<at+4;i++){if((b[i]&128)!=0)throw new IOException("Invalid ID3 size");n=(n<<7)|u(b[i]);}
+        return n;
+    }
+    private static byte[] unsync(byte[] bytes){
+        ByteArrayOutputStream out=new ByteArrayOutputStream(bytes.length);
+        for(int i=0;i<bytes.length;i++){out.write(bytes[i]);if(u(bytes[i])==255&&i+1<bytes.length&&bytes[i+1]==0)i++;}
+        return out.toByteArray();
+    }
+    private static java.nio.charset.Charset charset(int e)throws IOException{
+        switch(e){case 0:return StandardCharsets.ISO_8859_1;case 1:return StandardCharsets.UTF_16;case 2:return StandardCharsets.UTF_16BE;case 3:return StandardCharsets.UTF_8;default:throw new IOException("Unknown ID3 encoding");}
+    }
+    private static int endText(byte[] b,int start,int e){
+        int stride=e==1||e==2?2:1;
+        for(int i=start;i+stride<=b.length;i+=stride)if(b[i]==0&&(stride==1||b[i+1]==0))return i;
+        return b.length;
+    }
+    private static String text(byte[] b)throws IOException{
+        if(b.length==0)return "";
+        int e=u(b[0]);int end=endText(b,1,e);
+        String val=TextRepair.clean(new String(b,1,end-1,charset(e)).replace("\uFEFF","").trim());
+        return val.length()>512?val.substring(0,512):val;
+    }
+    private static void id3(Reader r,Tags t)throws IOException{
+        byte[] h=r.read(10);int ver=u(h[3]),flags=u(h[5]),len=sync(h,6);
+        if(ver<2||ver>4||(ver==2&&(flags&64)!=0))throw new IOException("Unsupported ID3");
+        byte[] data=r.read(len); // Reader verifies every byte before any parsing, including lyrics.
+        if(ver<4&&(flags&128)!=0)data=unsync(data);
+        int p=0;
+        if(ver>=3&&(flags&64)!=0){
+            if(data.length<4)throw new IOException("ID3 extended header");
+            long x=ver==4?sync(data,0):big(data,0)+4;
+            if(x<4||x>data.length)throw new IOException("ID3 extended header");p=(int)x;
+        }
+        int hdr=ver==2?6:10;
+        while(p+hdr<=data.length&&data[p]!=0){
+            String id=new String(data,p,ver==2?3:4,StandardCharsets.US_ASCII);
+            if(!id.matches("[A-Z0-9]+"))throw new IOException("Invalid ID3 frame");
+            long size=ver==2?((u(data[p+3])<<16)|(u(data[p+4])<<8)|u(data[p+5])):ver==4?sync(data,p+4):big(data,p+4);
+            int ff=ver==2?0:u(data[p+9]);p+=hdr;
+            if(size>data.length-p)throw new IOException("Invalid ID3 frame size");
+            int n=(int)size;
+            boolean text=id.equals("TIT2")||id.equals("TT2")||id.equals("TPE1")||id.equals("TP1")||id.equals("TALB")||id.equals("TAL")||id.equals("TCON")||id.equals("TCO");
+            boolean art=id.equals("APIC")||id.equals("PIC");
+            if((text||art)&&n>0){
+                if((ver==3&&(ff&224)!=0)||(ver==4&&(ff&77)!=0))throw new IOException("Unsupported ID3 frame flags");
+                byte[] frame=java.util.Arrays.copyOfRange(data,p,p+n);
+                if(ver==4&&((ff&2)!=0||(flags&128)!=0))frame=unsync(frame);
+                if(text){
+                    String value=text(frame);
+                    if(id.equals("TIT2")||id.equals("TT2"))t.title=value;
+                    else if(id.equals("TPE1")||id.equals("TP1"))t.artist=value;
+                    else if(id.equals("TALB")||id.equals("TAL"))t.album=value;
+                    else t.genre=value;
+                }else if(t.art==null&&frame.length>=6){
+                    int e=u(frame[0]);charset(e);
+                    int mimeEnd=ver==2?4:endText(frame,1,0)+1;
+                    if(mimeEnd+1<frame.length){
+                        int description=mimeEnd+1;
+                        int start=endText(frame,description,e)+(e==1||e==2?2:1);
+                        if(start<frame.length&&frame.length-start<=ART_LIMIT)t.art=java.util.Arrays.copyOfRange(frame,start,frame.length);
+                    }
+                }
+            }
+            p+=n;
+        }
+        r.f.seek(0);EmbeddedLyrics.id3(r.f,t.lyrics);
+        // ID3v1/APEv2/Lyrics3 can be at EOF. Never claim lyrics absent from an ID3v2 prefix.
+        if(!t.lyrics.present)t.lyrics.unknown=true;
     }
     private static void flac(Reader r,Tags t)throws IOException {
         boolean last=false;int count=0;
@@ -138,7 +210,7 @@ public final class PrefixTags {
                     if(bytes<=LyricText.MAX_CHARS*4)t.lyrics.add(new String(b,eq+1,bytes,StandardCharsets.UTF_8));
                     else t.lyrics.unknown=true;
                 }else if(bytes<=8192){
-                    String v=new String(b,eq+1,bytes,StandardCharsets.UTF_8).trim();
+                    String v=TextRepair.clean(new String(b,eq+1,bytes,StandardCharsets.UTF_8).trim());
                     if(v.length()>512)v=v.substring(0,512);
                     if(key.equals("TITLE")&&t.title.isEmpty())t.title=v;
                     if(key.equals("ARTIST")&&t.artist.isEmpty())t.artist=v;
