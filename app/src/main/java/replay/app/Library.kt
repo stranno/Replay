@@ -62,12 +62,22 @@ object Library {
     }
     private val db get() = helper.writableDatabase
     private fun readTrack(c:android.database.Cursor)=Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15))
-    fun metadataNext(account:Long):Track? = db.rawQuery("SELECT t.* FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND t.uniqueId<>'' AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat) AND (m.state IS NULL OR (m.state='RETRY' AND m.retry<=?)) ORDER BY COALESCE(m.retry,0),t.chat,t.message LIMIT 1",arrayOf("$account","${System.currentTimeMillis()}")).use{if(it.moveToFirst())readTrack(it)else null}
+    data class MetadataCandidate(val track:Track,val finishing:Boolean)
+    fun metadataCandidates(account:Long,excluded:Set<String>,limit:Int):List<MetadataCandidate>{
+        val args=mutableListOf("$account","${System.currentTimeMillis()}")
+        val exclusion=if(excluded.isEmpty())"" else " AND t.uniqueId NOT IN ("+excluded.joinToString(","){"?"}+")"
+        args.addAll(excluded);args.add("$limit")
+        val sql="SELECT t.*,COALESCE(m.state,'PENDING') FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND t.uniqueId<>'' AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat) AND (m.state IS NULL OR (m.state IN ('PARTIAL','RETRY') AND m.retry<=?))"+exclusion+" ORDER BY CASE WHEN m.state='PARTIAL' THEN 1 ELSE 0 END,COALESCE(m.retry,0),t.chat,t.message LIMIT ?"
+        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(MetadataCandidate(readTrack(c),c.getString(16)=="PARTIAL"))}}
+    }
     fun metadataMark(t:Track,state:String,retry:Long=0){
         db.execSQL("INSERT OR REPLACE INTO metadata_status SELECT account,chat,message,uniqueId,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=? AND (?='READY' OR NOT EXISTS (SELECT 1 FROM metadata_status m WHERE m.account=tracks.account AND m.chat=tracks.chat AND m.message=tracks.message AND m.uniqueId=tracks.uniqueId AND m.state='READY'))",arrayOf(state,retry,t.account,t.chat,t.message,t.unique,state))
     }
     fun metadataCounts(account:Long):String = db.rawQuery("SELECT COALESCE(m.state,'PENDING'),count(*) FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat) GROUP BY COALESCE(m.state,'PENDING')",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(c.getString(0).lowercase()+" "+c.getInt(1))}.joinToString(" / ").ifBlank{"empty"}}
-    fun retryMetadata(account:Long){db.delete("metadata_status","account=? AND state<>'READY'",arrayOf("$account"))}
+    fun retryMetadata(account:Long){
+        db.delete("metadata_status","account=? AND state IN ('RETRY','DEFERRED')",arrayOf("$account"))
+        db.execSQL("UPDATE metadata_status SET retry=0 WHERE account=? AND state='PARTIAL'",arrayOf(account))
+    }
     fun trackByUnique(account:Long,unique:String):Track?=db.rawQuery("SELECT * FROM tracks WHERE account=? AND uniqueId=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat) LIMIT 1",arrayOf("$account",unique)).use{if(it.moveToFirst())readTrack(it)else null}
 
     fun sources(account: Long): List<Source> = db.rawQuery("SELECT chat,name,checkpoint,cursor,high FROM sources WHERE account=? ORDER BY name",arrayOf(account.toString())).use { c -> buildList { while(c.moveToNext()) add(Source(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4))) } }
@@ -229,6 +239,8 @@ object LiveIndex {
 
 object ArtCache {
     private val pointers=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val rawImages=HashMap<String,String>()
+    private val artBytes=HashMap<Long,Long>()
     private fun hash(bytes:ByteArray):String{
         val digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
         val hex="0123456789abcdef"
@@ -264,6 +276,9 @@ object ArtCache {
     }
     @Synchronized fun store(t:Track,data:ByteArray){
         if(t.account!=Telegram.accountId||Library.track(t.key)?.unique!=t.unique)return
+        val rawKey="${t.account}/"+hash(data)
+        val known=rawImages[rawKey]
+        if(known!=null&&image(t,known).isFile){linkImage(t,known);return}
         val opt=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
         android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opt)
         if(opt.outWidth<=0||opt.outHeight<=0)return
@@ -272,14 +287,28 @@ object ArtCache {
         val bmp=android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opt)?:return
         val bytes=try{java.io.ByteArrayOutputStream().use{check(bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,85,it));it.toByteArray()}}finally{bmp.recycle()}
         val key=hash(bytes);val dest=image(t,key)
-        if(!dest.isFile)atomic(dest,bytes)
+        if(!dest.isFile){
+            val parent=dest.parentFile
+            val before=artBytes[t.account]?:parent?.listFiles()?.filter{it.extension=="jpg"}?.sumOf{it.length()}?:0L
+            atomic(dest,bytes)
+            var total=before+dest.length()
+            if(total>256*1048576L){
+                val files=parent?.listFiles()?.filter{it.extension=="jpg"}?.sortedBy{it.lastModified()}.orEmpty()
+                total=files.sumOf{it.length()}
+                for(f in files){if(total<=256*1048576L)break;if(f==dest)continue;val length=f.length();if(f.delete())total-=length}
+            }
+            artBytes[t.account]=total
+        }
+        if(rawImages.size>=20000)rawImages.clear()
+        rawImages[rawKey]=key
+        linkImage(t,key)
+    }
+    private fun linkImage(t:Track,key:String){
+        val fresh=Library.track(t.key)?.takeIf{it.unique==t.unique}?:return
         val pointer=key.toByteArray(Charsets.US_ASCII)
         val trackLink=link(t)
-        atomic(trackLink,pointer);pointers[trackLink.absolutePath]=key
-        val fresh=Library.track(t.key)?.takeIf{it.unique==t.unique}?:return
+        if(linked(t,trackLink)!=image(t,key)){atomic(trackLink,pointer);pointers[trackLink.absolutePath]=key}
         albumLink(fresh)?.let{if(linked(fresh,it)==null){atomic(it,pointer);pointers[it.absolutePath]=key}}
         legacy(t).delete()
-        val files=dest.parentFile?.listFiles()?.filter{it.extension=="jpg"}?.sortedBy{it.lastModified()}.orEmpty();var total=files.sumOf{it.length()}
-        for(f in files){if(total<=256*1048576L)break;if(f==dest)continue;val length=f.length();if(f.delete())total-=length}
     }
 }

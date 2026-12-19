@@ -259,7 +259,7 @@ class MainActivity:ComponentActivity(){
         override fun toggleSource(choice:ChatChoice){ui.picker?.let{p->if(!p.saving){val selected=p.selected.toMutableMap();if(choice.id in selected)selected.remove(choice.id)else selected[choice.id]=choice.name;ui.picker=p.copy(selected=selected)}}}
         override fun saveSources()=savePicker()
         override fun closeSources(){if(ui.picker?.saving!=true){pickerGeneration++;ui.picker=null}}
-        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Resume metadata indexing (Wi-Fi)","Metadata progress")){_,i->when(i){0,1->this@MainActivity.sync(i==1);2->MetadataIndexer.resume(true);3->AlertDialog.Builder(this@MainActivity).setTitle("Metadata index").setMessage(MetadataIndexer.debug()).setPositiveButton("OK",null).show()}}.show()}
+        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Resume metadata indexing","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"))){_,i->when(i){0,1->this@MainActivity.sync(i==1);2->MetadataIndexer.resume(true);3->metadataProgress();4->metadataNetwork()}}.show()}
         override fun settings()=this@MainActivity.settings()
         override fun diagnostics()=Diagnostics.menu(this@MainActivity){controller}
         override fun updates()=updater.menu()
@@ -284,6 +284,25 @@ class MainActivity:ComponentActivity(){
             }
             .setNegativeButton("Clear online cache"){_,_->AlertDialog.Builder(this).setTitle("Clear downloaded lyrics?").setMessage("Embedded lyrics and timing offsets are retained. If the personal lyrics cache is enabled, previously uploaded lyrics can be restored.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->Lyrics.clearRemote()}.show()}
             .show()
+    }
+    private fun metadataNetwork(){
+        AlertDialog.Builder(this).setTitle("Metadata indexing network")
+            .setSingleChoiceItems(arrayOf("Wi-Fi only","Wi-Fi and mobile data"),if(MetadataIndexer.mobileAllowed())1 else 0){dialog,i->
+                MetadataIndexer.setMobileAllowed(i==1);dialog.dismiss()
+            }.setNegativeButton("Cancel",null).show()
+    }
+    private fun metadataProgress(){
+        val dialog=AlertDialog.Builder(this).setTitle("Metadata index")
+            .setMessage(MetadataIndexer.debug()+"\n\n"+MetadataIndexer.transferDebug())
+            .setPositiveButton("OK",null).create()
+        dialog.show()
+        val refresh=object:Runnable{override fun run(){
+            if(!dialog.isShowing||isDestroyed)return
+            dialog.setMessage(MetadataIndexer.debug()+"\n\n"+MetadataIndexer.transferDebug())
+            handler.postDelayed(this,1000)
+        }}
+        dialog.setOnDismissListener{handler.removeCallbacks(refresh)}
+        handler.post(refresh)
     }
     private fun personalSyncMenu(){
         if(readyAccount==0L)return
@@ -364,7 +383,7 @@ class MainActivity:ComponentActivity(){
         }.setNegativeButton("Close",null).show()
     }
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
-    override fun onResume(){super.onResume();foreground=true;MetadataIndexer.foreground(true);handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
+    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
     override fun onPause(){foreground=false;MetadataIndexer.foreground(false);handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request(true);super.onPause()}
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==718)updater.permissionResult()}
     override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}

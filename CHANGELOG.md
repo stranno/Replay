@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+- Accelerate idle metadata indexing with four revocable low-priority transfers, event-driven progress and timeout fallback; make mobile data opt-in alongside the default Wi-Fi mode.
+- Publish verified FLAC, ID3v2 and Ogg text fields early, prioritize untouched tracks before remaining artwork/metadata, and never declare unverified embedded lyrics absent.
+- Reuse identical embedded thumbnail content, coalesce range growth and UI refreshes, and trigger idle audio-cache maintenance by observed growth rather than per-track counts.
+- Add live metadata progress and transfer counters, and regression tests for early text, sparse data, network policy and revocation.
+
 ## 0.4.2
 - Enrich the selected-source metadata index independently of playback with bounded, preemptible Wi-Fi prefix requests and persistent progress; add ID3v2 metadata and artwork extraction.
 - Repair reversible UTF-8 mojibake in existing and newly imported text fields, deduplicate persistent artwork thumbnails and preserve them when audio cache is cleared.

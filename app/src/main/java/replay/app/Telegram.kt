@@ -30,6 +30,7 @@ object Telegram {
     @Volatile private var connectionState:TdApi.ConnectionState?=null
     fun isConnected()=isReady()&&connectionState is TdApi.ConnectionStateReady
     fun isWifi()=lastNetwork?.transport=="wifi"
+    fun isMobile()=lastNetwork?.transport=="mobile"
     fun debugConnectionState()="${connectionState?.javaClass?.simpleName?:"unknown"} / ${lastNetwork?.transport?:"unknown"}"
     private val listeners=CopyOnWriteArrayList<()->Unit>()
     fun observe(listener:()->Unit){listeners.add(listener)}
@@ -76,7 +77,7 @@ object Telegram {
             if(force||client!==lastNetworkClient||snapshot!=lastNetwork){
                 val type:TdApi.NetworkType=when(transport){"none"->TdApi.NetworkTypeNone();"wifi"->TdApi.NetworkTypeWiFi();"mobile"->TdApi.NetworkTypeMobile();else->TdApi.NetworkTypeOther()}
                 client.send(TdApi.SetNetworkType(type)){r->if(r is TdApi.Error)android.util.Log.w("ReplayNetwork","SetNetworkType failed: ${r.code}")}
-                lastNetwork=snapshot;lastNetworkClient=client
+                lastNetwork=snapshot;lastNetworkClient=client;MetadataIndexer.gateChanged()
             };network!=null
         }catch(_:Exception){false}
     }
@@ -107,7 +108,7 @@ object Telegram {
             if(obj is TdApi.UpdateConnectionState){val was=isConnected();connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName);if(was!=isConnected())notifyAuth()}
             if(obj is TdApi.UpdateMessageSendSucceeded)PersonalSync.sent(obj.message)
             if(obj is TdApi.UpdateMessageSendFailed)PersonalSync.failed(obj.message)
-            if(obj is TdApi.UpdateFile){FileWakeups.signal(obj.file.id);Downloads.metadataUpdate(obj.file);if(Diagnostics.enabled)Diagnostics.file(obj.file)}
+            if(obj is TdApi.UpdateFile){FileWakeups.signal(obj.file.id);Downloads.metadataTransferUpdate(obj.file);Downloads.metadataUpdate(obj.file);if(Diagnostics.enabled)Diagnostics.file(obj.file)}
             if(obj is TdApi.UpdateAuthorizationState){
                 auth=obj.authorizationState;authError=null
                 if(auth !is TdApi.AuthorizationStateReady)accountId=0

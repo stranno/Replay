@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.4.2.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.4.3.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -29,12 +29,21 @@ or oversized metadata uses completed-file inspection; a missing ID3v2 lyric is n
 absence because trailing tags can exist. Unverified metadata never triggers an online lookup.
 
 The separate metadata indexer enriches only selected music sources while Replay is in the
-foreground, connected to Wi-Fi and not actively playing. It requests one low-priority prefix
-at a time (64 KiB initially, up to 8 MiB per track), preempted by playback. It persists tags
-and records deferred formats that require normal completed-file inspection. The Sync menu
-shows progress and can resume/retry indexing. Artwork is kept separately from audio as
-content-addressed thumbnails (256 MiB budget), with artist/album fallback and migration
-of legacy thumbnails. Text fields are repaired conservatively for reversible UTF-8 mojibake,
+foreground and not actively playing. **Sync → Metadata network** defaults to Wi-Fi only;
+opt in to Wi-Fi and mobile data on each device. Up to four low-priority, bounded prefix
+requests run concurrently (64 KiB initially, up to 8 MiB per track). TDLib file events wake
+waiting jobs; a timed GetFile fallback covers missing events. Playback revokes all metadata
+transfer slots. Tags from verified blocks/frames appear before larger covers and the remaining
+metadata, which can finish in a second pass. Unsupported or oversized files stay deferred
+until completed-file inspection during ordinary playback. No full audio download is started
+for indexing unless the entire file fits the bounded prefix request.
+
+The Sync menu shows live progress, transfer statistics and a resume/retry option. Audio
+cache maintenance is triggered by accumulated observed downloaded bytes or the end of the
+scan, rather than a full cache enumeration every 24 songs. Artwork is kept separately from
+audio as content-addressed thumbnails (256 MiB budget), with artist/album fallback, identical
+embedded images reusing their decoded thumbnail within the process, and migration of legacy
+thumbnails. Text fields are repaired conservatively for reversible UTF-8 mojibake,
 including previously indexed tracks. Audio files on Telegram are never rewritten.
 
 **DBG → Clear audio cache + reset statistics** pauses the metadata indexer until explicitly

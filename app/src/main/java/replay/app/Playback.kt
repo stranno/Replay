@@ -50,42 +50,69 @@ object Downloads {
     @Volatile private var allowPrefetch=false
     fun setPrefetchAllowed(allowed:Boolean){allowPrefetch=allowed}
     @Volatile private var protectedIds=emptySet<Int>()
-    data class MetadataTicket(val account:Long,val id:Int,val serial:Long)
-    @Volatile private var metadata:MetadataTicket?=null
+    class MetadataTicket(val account:Long,val id:Int,val unique:String,initial:TdApi.File){
+        val events=MetadataEvents(initial)
+        @Volatile var requestedLimit=0L
+        // The TDLib result callback and UpdateFile may arrive on different threads.
+        // Ignore an older snapshot that would regress a verified prefix.
+        @Synchronized fun offer(f:TdApi.File){
+            if(f.id!=id||f.remote.uniqueId!=unique)return
+            val old=events.snapshot().value
+            fun prefix(x:TdApi.File)=if(x.local.downloadOffset==0L)x.local.downloadedPrefixSize else 0L
+            if(old.local.isDownloadingCompleted&&!f.local.isDownloadingCompleted)return
+            if(!f.local.isDownloadingCompleted&&prefix(f)<prefix(old))return
+            if(prefix(f)==prefix(old)&&f.local.downloadedSize==old.local.downloadedSize&&f.local.path==old.local.path&&f.local.isDownloadingCompleted==old.local.isDownloadingCompleted&&f.local.isDownloadingActive==old.local.isDownloadingActive)return
+            events.publish(f)
+        }
+    }
+    private val metadata=java.util.concurrent.ConcurrentHashMap<Int,MetadataTicket>()
     @Volatile private var idlePlayback=false
     fun metadataIdle()=idlePlayback&&prefetch==null
     fun setMetadataIdle(idle:Boolean){
-        idlePlayback=idle
-        // The metadata worker notices the gate change; any Media3 request also revokes
-        // the transfer synchronously under its existing download lock.
+        if(idlePlayback!=idle){idlePlayback=idle;MetadataIndexer.gateChanged()}
     }
-    fun ownsMetadata(t:MetadataTicket)=metadata===t
-    fun beginMetadata(t:Track,f:TdApi.File,limit:Long,safe:()->Boolean):MetadataTicket?=synchronized(lock){
-        if(!safe()||isClearing||!idlePlayback||metadata!=null||prefetch!=null||f.id in pins||f.local.isDownloadingActive||f.remote.uniqueId!=t.unique)return@synchronized null
-        val ticket=MetadataTicket(t.account,f.id,System.nanoTime())
-        Library.touch(t.account,f)
-        metadata=ticket
-        try{
-            Telegram.send(TdApi.DownloadFile(f.id,2,0,limit,false)){r->
-                if(r is TdApi.Error&&ownsMetadata(ticket))Diagnostics.event("Metadata request failed: TDLib ${r.code}")
+    fun ownsMetadata(t:MetadataTicket)=metadata[t.id]===t
+    fun hasMetadata()=metadata.isNotEmpty()
+    fun metadataTransferUpdate(f:TdApi.File){metadata[f.id]?.offer(f)}
+    private fun sendMetadataRange(ticket:MetadataTicket,limit:Long){
+        ticket.requestedLimit=limit
+        MetadataIndexer.rangeRequested()
+        Telegram.send(TdApi.DownloadFile(ticket.id,2,0,limit,false)){r->
+            if(ownsMetadata(ticket)){
+                when(r){
+                    is TdApi.File->ticket.offer(r)
+                    is TdApi.Error->{if(ticket.events.fail("TDLib ${r.code}"))Diagnostics.event("Metadata range failed: TDLib ${r.code}");Unit}
+                    else->Unit
+                }
             }
+        }
+    }
+    fun beginMetadata(t:Track,f:TdApi.File,limit:Long,maxSlots:Int,safe:()->Boolean):MetadataTicket?=synchronized(lock){
+        if(!safe()||isClearing||!idlePlayback||metadata.size>=maxSlots.coerceIn(1,MetadataPolicy.SLOTS)||metadata.containsKey(f.id)||prefetch!=null||f.id in pins||f.local.isDownloadingActive||f.remote.uniqueId!=t.unique)return@synchronized null
+        val ticket=MetadataTicket(t.account,f.id,t.unique,f)
+        Library.touch(t.account,f)
+        metadata[f.id]=ticket
+        try{
+            sendMetadataRange(ticket,limit)
             ticket
-        }catch(e:Exception){metadata=null;throw e}
+        }catch(e:Exception){metadata.remove(f.id);ticket.events.cancel();throw e}
     }
     fun extendMetadata(ticket:MetadataTicket,t:Track,f:TdApi.File,limit:Long,safe:()->Boolean):Boolean=synchronized(lock){
-        if(!safe()||isClearing||metadata!==ticket||ticket.account!=t.account||ticket.id!=f.id||f.id in pins||f.remote.uniqueId!=t.unique)return@synchronized false
-        Telegram.send(TdApi.DownloadFile(f.id,2,0,limit,false)){r->
-            if(r is TdApi.Error&&ownsMetadata(ticket))Diagnostics.event("Metadata range failed: TDLib ${r.code}")
-        }
+        if(!safe()||isClearing||!ownsMetadata(ticket)||ticket.account!=t.account||ticket.id!=f.id||f.id in pins||f.remote.uniqueId!=t.unique)return@synchronized false
+        sendMetadataRange(ticket,limit)
         true
     }
-    private fun revokeMetadataLocked(){
-        val t=metadata?:return
-        metadata=null
-        if(t.account==Telegram.accountId&&t.id !in pins)runCatching{Telegram.send(TdApi.CancelDownloadFile(t.id,false))}
+    private fun revokeMetadataTicketLocked(t:MetadataTicket){
+        if(!ownsMetadata(t))return
+        metadata.remove(t.id)
+        t.events.cancel()
+        val latest=t.events.snapshot().value
+        val rangeFinished=!latest.local.isDownloadingActive&&latest.local.downloadOffset==0L&&latest.local.downloadedPrefixSize>=t.requestedLimit&&t.requestedLimit>0
+        if(t.account==Telegram.accountId&&t.id !in pins&&!latest.local.isDownloadingCompleted&&!rangeFinished)runCatching{Telegram.send(TdApi.CancelDownloadFile(t.id,false))}
     }
+    private fun revokeMetadataLocked(){metadata.values.toList().forEach{revokeMetadataTicketLocked(it)}}
     fun revokeMetadata()=synchronized(lock){revokeMetadataLocked()}
-    fun releaseMetadata(t:MetadataTicket)=synchronized(lock){if(metadata===t)revokeMetadataLocked();Unit}
+    fun releaseMetadata(t:MetadataTicket)=synchronized(lock){revokeMetadataTicketLocked(t)}
     private val metadataWorker=Executors.newSingleThreadExecutor()
     private val tagged=mutableSetOf<String>()
     // Only watched demand/prefetch files. File updates are coalesced, never read or queried
@@ -116,7 +143,10 @@ object Downloads {
                         val began=android.os.SystemClock.elapsedRealtime()
                         val result=PrefixTags.scan(File(path),available)
                         when(result.state){
-                            "NEED"->next=maxOf(available+1,result.needed)
+                            "NEED"->{
+                                next=maxOf(available+1,result.needed)
+                                if(MetadataExtractor.publishText(t,result))Indexer.changed()
+                            }
                             "READY"->{
                                 MetadataExtractor.prefix(t,result)
                                 Diagnostics.event("Metadata prefix: ready at "+available+" bytes / "+(android.os.SystemClock.elapsedRealtime()-began)+" ms")
@@ -136,17 +166,19 @@ object Downloads {
             }
         }
     }
-    fun resolve(t:Track):TdApi.File {
+    fun resolve(t:Track,cancelled:()->Boolean={false}):TdApi.File {
         if(t.account!=Telegram.accountId || !Library.isSelected(t.account,t.chat))throw IOException("Source unavailable")
-        val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId)) as TdApi.File }.getOrNull()
+        val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId),cancelled) as TdApi.File }.getOrNull()
+        if(cancelled())throw IOException("File resolution cancelled")
         if(cached!=null && t.unique.isNotEmpty() && cached.remote.uniqueId==t.unique)return cached
-        val msg=Telegram.call(TdApi.GetMessage(t.chat,t.message)) as TdApi.Message
+        val msg=Telegram.call(TdApi.GetMessage(t.chat,t.message),cancelled) as TdApi.Message
         val resolved=audioFile(msg)?:throw IOException("Audio no longer available")
         if(t.unique.isNotBlank()&&resolved.remote.uniqueId!=t.unique)throw IOException("Audio identity changed; synchronize library")
         return resolved
     }
     fun request(t:Track,priority:Int,pin:Boolean=false,position:Long=0L,completeMode:Boolean=false):TdApi.File = synchronized(lock) {
         if(isClearing)throw IOException("Audio cache cleanup in progress")
+        if(pin)setMetadataIdle(false)
         revokeMetadataLocked()
         val started=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L
         val f=resolve(t)
@@ -181,7 +213,7 @@ object Downloads {
         }
     }
     fun protectWaitingRead(currentKey:String?){
-        if(!idlePlayback&&metadata!=null)revokeMetadata()
+        if(!idlePlayback&&hasMetadata())revokeMetadata()
         val old=prefetch
         if(!allowPrefetch&&old!=null&&urgentCancelId!=old.id)synchronized(lock){if(!allowPrefetch)requestUrgentCancelLocked(currentKey);Unit}
     }
@@ -279,7 +311,7 @@ object Downloads {
         val files=mutableListOf<TdApi.File>()
         for(c in Library.cached(account)){
             if(isClearing||!stillSafe()||account!=Telegram.accountId)return
-            val f=runCatching{Telegram.call(TdApi.GetFile(c.id)) as TdApi.File}.getOrNull()?:continue
+            val f=runCatching{Telegram.call(TdApi.GetFile(c.id)){!stillSafe()||isClearing||account!=Telegram.accountId} as TdApi.File}.getOrNull()?:continue
             if(c.unique.isBlank()||f.remote.uniqueId!=c.unique)continue
             files.add(f)
         }
@@ -288,11 +320,12 @@ object Downloads {
         for(f in files){
             if(total<=limit||isClearing||!stillSafe()||account!=Telegram.accountId)break
             val ok=synchronized(lock){
-                if(isClearing||!stillSafe()||metadata?.id==f.id||f.id in pins||f.id in demand||f.id in protectedIds||prefetch?.id==f.id||!f.local.canBeDeleted)return@synchronized false
+                if(isClearing||!stillSafe()||metadata.containsKey(f.id)||f.id in pins||f.id in demand||f.id in protectedIds||prefetch?.id==f.id||!f.local.canBeDeleted)return@synchronized false
                 val deleted=runCatching {
-                    if(f.local.isDownloadingActive)Telegram.call(TdApi.CancelDownloadFile(f.id,false))
-                    Telegram.call(TdApi.DeleteFile(f.id))
-                    val check=Telegram.call(TdApi.GetFile(f.id)) as TdApi.File
+                    if(f.local.isDownloadingActive)Telegram.call(TdApi.CancelDownloadFile(f.id,false)){!stillSafe()||isClearing||account!=Telegram.accountId}
+                    if(!stillSafe()||isClearing||account!=Telegram.accountId)return@runCatching false
+                    Telegram.call(TdApi.DeleteFile(f.id)){!stillSafe()||isClearing||account!=Telegram.accountId}
+                    val check=Telegram.call(TdApi.GetFile(f.id)){!stillSafe()||isClearing||account!=Telegram.accountId} as TdApi.File
                     check.remote.uniqueId==f.remote.uniqueId&&!check.local.isDownloadingActive&&!check.local.isDownloadingCompleted&&check.local.downloadedSize==0L
                 }.getOrDefault(false)
                 if(deleted)Library.uncache(account,f.id)

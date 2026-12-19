@@ -63,7 +63,10 @@ public final class PrefixTags {
             if(tags.lyrics.unknown&&!tags.lyrics.present)return new Result("FALLBACK",0,new Tags());
             return new Result("READY",0,tags);
         }catch(Need more){
-            return new Result("NEED",more.bytes,new Tags());
+            // Retain only fields that were fully parsed within the verified prefix.
+            // Missing embedded lyrics are still UNKNOWN until all relevant tags arrive.
+            tags.lyrics.unknown=true;
+            return new Result("NEED",more.bytes,tags);
         }catch(Exception invalid){
             return new Result("FALLBACK",0,new Tags());
         }
@@ -102,21 +105,35 @@ public final class PrefixTags {
     private static void id3(Reader r,Tags t)throws IOException{
         byte[] h=r.read(10);int ver=u(h[3]),flags=u(h[5]),len=sync(h,6);
         if(ver<2||ver>4||(ver==2&&(flags&64)!=0))throw new IOException("Unsupported ID3");
-        byte[] data=r.read(len); // Reader verifies every byte before any parsing, including lyrics.
+        if(len>TAG_LIMIT)throw new IOException("ID3 tag limit");
+        // Ordinary ID3v2 frames can be read independently. Global unsynchronization
+        // in older versions changes byte offsets, so retain the complete-tag path.
+        int available=(int)Math.min(len,Math.max(0,r.prefix-10));
+        boolean full=available==len;
+        if(ver<4&&(flags&128)!=0&&!full)throw new Need(10L+len);
+        byte[] data=r.read(available);
         if(ver<4&&(flags&128)!=0)data=unsync(data);
+        int declared=full?data.length:len;
         int p=0;
         if(ver>=3&&(flags&64)!=0){
-            if(data.length<4)throw new IOException("ID3 extended header");
+            if(declared<4)throw new IOException("ID3 extended header");
+            if(data.length<4)throw new Need(14);
             long x=ver==4?sync(data,0):big(data,0)+4;
-            if(x<4||x>data.length)throw new IOException("ID3 extended header");p=(int)x;
+            if(x<4||x>declared)throw new IOException("ID3 extended header");
+            if(x>data.length)throw new Need(10L+x);
+            p=(int)x;
         }
         int hdr=ver==2?6:10;
-        while(p+hdr<=data.length&&data[p]!=0){
+        while(p+hdr<=declared){
+            if(p>=data.length)throw new Need(10L+p+hdr);
+            if(data[p]==0)break;
+            if(p+hdr>data.length)throw new Need(10L+p+hdr);
             String id=new String(data,p,ver==2?3:4,StandardCharsets.US_ASCII);
             if(!id.matches("[A-Z0-9]+"))throw new IOException("Invalid ID3 frame");
             long size=ver==2?((u(data[p+3])<<16)|(u(data[p+4])<<8)|u(data[p+5])):ver==4?sync(data,p+4):big(data,p+4);
             int ff=ver==2?0:u(data[p+9]);p+=hdr;
-            if(size>data.length-p)throw new IOException("Invalid ID3 frame size");
+            if(size>declared-p)throw new IOException("Invalid ID3 frame size");
+            if(size>data.length-p)throw new Need(10L+p+size);
             int n=(int)size;
             boolean text=id.equals("TIT2")||id.equals("TT2")||id.equals("TPE1")||id.equals("TP1")||id.equals("TALB")||id.equals("TAL")||id.equals("TCON")||id.equals("TCO");
             boolean art=id.equals("APIC")||id.equals("PIC");
@@ -142,6 +159,7 @@ public final class PrefixTags {
             }
             p+=n;
         }
+        r.require(10L+len); // exact full tag required before the existing lyrics reader
         r.f.seek(0);EmbeddedLyrics.id3(r.f,t.lyrics);
         // ID3v1/APEv2/Lyrics3 can be at EOF. Never claim lyrics absent from an ID3v2 prefix.
         if(!t.lyrics.present)t.lyrics.unknown=true;
@@ -168,6 +186,7 @@ public final class PrefixTags {
     private static void ogg(Reader r,Tags t)throws IOException {
         ByteArrayOutputStream packet=new ByteArrayOutputStream();
         long serial=-1,sequence=-1;int packets=0;boolean opus=false;
+        try{
         for(int pages=0;pages<1024;pages++){
             byte[] h=r.read(27);
             if(!eq(h,0,"OggS")||h[4]!=0)throw new IOException("Ogg header");
@@ -193,6 +212,16 @@ public final class PrefixTags {
             }
         }
         throw new IOException("Ogg metadata limit");
+        }catch(Need more){
+            if(packets==1){
+                byte[] p=packet.toByteArray();
+                try{
+                    if(opus&&eq(p,0,"OpusTags"))comments(p,8,t,false);
+                    else if(!opus&&p.length>=7&&p[0]==3&&eq(p,1,"vorbis"))comments(p,7,t,true);
+                }catch(Exception incomplete){/* complete earlier comments remain usable */}
+            }
+            throw more;
+        }
     }
     private static void comments(byte[] b,int at,Tags t,boolean vorbis)throws IOException{
         int pos=at;long vendor=little(b,pos);pos+=4;

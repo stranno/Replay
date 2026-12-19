@@ -22,6 +22,25 @@ public final class PrefixTagsTest {
         for(int i=17;i>=10;i--){stream[i]=(byte)bits;bits>>>=8;}
         block(o,0,stream);block(o,1,new byte[100]);block(o,0x84,comments(tags));return o.toByteArray();
     }
+    private static byte[] flacWithPicture()throws Exception{
+        byte[] base=flac("TITLE=Song","ARTIST=Artist","ALBUM=Early album");
+        base[4+4+34+4+100]=4; // comment block is no longer the last metadata block
+        ByteArrayOutputStream o=new ByteArrayOutputStream();o.write(base);
+        ByteArrayOutputStream pic=new ByteArrayOutputStream();
+        try(DataOutputStream d=new DataOutputStream(pic)){
+            d.writeInt(3);d.writeInt(10);d.write(utf("image/jpeg"));d.writeInt(0);
+            d.writeInt(100);d.writeInt(100);d.writeInt(24);d.writeInt(0);
+            d.writeInt(200000);d.write(new byte[200000]);
+        }
+        block(o,0x86,pic.toByteArray());return o.toByteArray();
+    }
+    private static void multiLacePage(ByteArrayOutputStream out,byte[] packet,int seq,int flag)throws Exception{
+        int count=packet.length/255+1;
+        check(count<256,"fixture packet");
+        byte[] h=new byte[27];System.arraycopy(utf("OggS"),0,h,0,4);h[5]=(byte)flag;h[18]=(byte)seq;h[26]=(byte)count;
+        out.write(h);for(int i=0;i<count-1;i++)out.write(255);
+        out.write(packet.length%255);out.write(packet);
+    }
     private static void page(ByteArrayOutputStream out,byte[] packet,int seq,int flag)throws Exception{
         check(packet.length<255,"fixture packet");
         byte[] h=new byte[27];System.arraycopy(utf("OggS"),0,h,0,4);h[5]=(byte)flag;h[18]=(byte)seq;h[26]=1;
@@ -73,7 +92,9 @@ public final class PrefixTagsTest {
             Files.write(f.toPath(),utf("ID3abc"));
             check(PrefixTags.scan(f,6).state.equals("NEED"),"ID3 header needs more");
             byte[] id3=id3();Files.write(f.toPath(),id3);
-            check(PrefixTags.scan(f,id3.length-1).state.equals("NEED"),"ID3 sparse tag");
+            r=PrefixTags.scan(f,id3.length-1);
+            check(r.state.equals("NEED")&&r.title.equals("El más")&&r.album.equals("Album")&&r.art==null,"ID3 complete early frames before incomplete picture");
+            check(r.lyrics.state.equals("UNKNOWN"),"incomplete ID3 lyrics unknown");
             r=PrefixTags.scan(f,id3.length);
             check(r.state.equals("READY")&&r.title.equals("El más")&&r.album.equals("Album"),"ID3v2 metadata");
             check(java.util.Arrays.equals(r.art,new byte[]{1,2,3}),"ID3 artwork");
@@ -82,6 +103,24 @@ public final class PrefixTagsTest {
             check(TextRepair.clean("Niño — Αθήνα — 東京 — 😀").equals("Niño — Αθήνα — 東京 — 😀"),"valid Unicode preserved");
             check(TextRepair.clean("Itâ€™s mÃƒÂ¡s").equals("It’s más"),"CP1252 and double misencoding");
             check(TextRepair.clean("SÃO Ã").equals("SÃO Ã"),"isolated legitimate character");
+            byte[] largePicture=flacWithPicture();
+            try(RandomAccessFile sparse=new RandomAccessFile(f,"rw")){sparse.write(largePicture);sparse.setLength(50L*1024*1024);}
+            r=PrefixTags.scan(f,65536);
+            check(r.state.equals("NEED")&&r.album.equals("Early album")&&r.art==null,"FLAC album before large cover");
+            check(r.lyrics.state.equals("UNKNOWN"),"partial FLAC must not claim lyrics absent");
+            r=PrefixTags.scan(f,largePicture.length);
+            check(r.state.equals("READY")&&r.art.length==200000&&r.lyrics.state.equals("ABSENT"),"complete FLAC cover and lyric state");
+            ByteArrayOutputStream partialOgg=new ByteArrayOutputStream();
+            page(partialOgg,utf("OpusHead"),0,2);
+            ByteArrayOutputStream packet=new ByteArrayOutputStream();
+            packet.write(utf("OpusTags"));packet.write(comments("TITLE=Song","ARTIST=Artist","ALBUM=Early Ogg","COMMENT="+"X".repeat(2000)));
+            int start=partialOgg.size();
+            multiLacePage(partialOgg,packet.toByteArray(),1,0);
+            Files.write(f.toPath(),partialOgg.toByteArray());
+            int verified=start+27+packet.size()/255+1+255;
+            r=PrefixTags.scan(f,verified);
+            check(r.state.equals("NEED")&&r.album.equals("Early Ogg")&&r.lyrics.state.equals("UNKNOWN"),"Ogg complete comments before incomplete packet");
+            check(PrefixTags.scan(f,partialOgg.size()).state.equals("READY"),"complete Ogg packet");
             byte[] broken=flac.clone();broken[4]=4;Files.write(f.toPath(),broken);
             check(PrefixTags.scan(f,broken.length).state.equals("FALLBACK"),"invalid STREAMINFO");
         }finally{f.delete();}

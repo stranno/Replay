@@ -25,12 +25,16 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"app/src/main/java/replay/app/PrefixTags.java"),
                                      str(ROOT/"app/src/main/java/replay/app/TextRepair.java"),
                                      str(ROOT/"app/src/main/java/replay/app/LyricBatchIndex.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/MetadataPolicy.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/MetadataEvents.java"),
+                                     str(ROOT/"tests/MetadataPolicyTest.java"),
                                      str(ROOT/"tests/LyricBatchIndexTest.java"),
                                      str(ROOT/"tests/PrefixTagsTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.PrefixTagsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricBatchIndexTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.MetadataPolicyTest"],check=True)
 
 if __name__=="__main__":
     unittest.main()

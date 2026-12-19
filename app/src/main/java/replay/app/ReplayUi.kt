@@ -282,7 +282,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                                     LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                         items(listOf("album" to "Albums","artist" to "Artists","genre" to "Genres","topic" to "Topics")){(id,label)->FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})}
                                     }
-                                    if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Embedded album and artist tags become available as audio is cached. No extra downloads are requested.")
+                                    if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Album and artist tags appear as the metadata index progresses. Open Sync for progress and network settings.")
                                     else CollectionGrid(musicGroups,state.artRevision,{open(it)})
                                 }
                             }
