@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+- Read native FLAC and first-stream Vorbis/Opus tags from TDLib-verified prefix bytes, with event-driven retries at required byte boundaries, early artwork/genre/title/artist/album and FLAC duration, and completed-file fallback. No additional audio requests.
+- Add opt-in per-account compressed personal lyrics cache in Saved Messages, on-demand fingerprint lookup, precision-aware merging, exact confirmed acknowledgements and positive-cache migration. Preserve embedded-first policy and playback safeguards.
+- Show live account and lyric sync status, distinguish last synchronization from last confirmed upload, and acknowledge confirmed personal batches directly from TDLib send-success updates.
+- Add sparse-prefix, codec-header and cache migration/acknowledgement tests.
+
 ## 0.4.0
 - Add embedded-first FLAC, OGG/Opus, ID3 and MP4 lyric inspection, a separate cache, explicit online search preferences, and Better Lyrics, LRCLIB and optional Lyrically lookup. Unknown metadata does not trigger a provider request.
 - Add full-screen lyrics with real LRC/eLRC/TTML timing, line seeking, word/syllable highlighting, adjustable timing offsets, follow mode and minimal transport.

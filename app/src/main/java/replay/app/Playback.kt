@@ -53,6 +53,58 @@ object Downloads {
     @Volatile private var protectedIds=emptySet<Int>()
     private val metadataWorker=Executors.newSingleThreadExecutor()
     private val tagged=mutableSetOf<String>()
+    // Only watched demand/prefetch files. File updates are coalesced, never read or queried
+    // on the TDLib callback or audio thread. The required byte boundary avoids repeated parsing.
+    private data class MetadataWatch(val track:Track,var needed:Long=4,var busy:Boolean=false,var latest:TdApi.File?=null)
+    private val metadataWatches=LinkedHashMap<Int,MetadataWatch>()
+    private fun prefixLength(f:TdApi.File)=if(f.local.downloadOffset==0L)f.local.downloadedPrefixSize else 0L
+    fun metadataUpdate(f:TdApi.File){
+        val t=synchronized(tagged){metadataWatches[f.id]?.takeIf{f.local.isDownloadingCompleted||it.needed!=Long.MAX_VALUE}?.track}?:return
+        tags(t,f)
+    }
+    private fun prefixTags(t:Track,f:TdApi.File){
+        if(t.unique.isBlank()||t.unique!=f.remote.uniqueId||t.account!=Telegram.accountId)return
+        synchronized(tagged){
+            if(isClearing||t.key+"/"+f.remote.uniqueId in tagged)return
+            val old=metadataWatches[f.id]
+            val watch=if(old!=null&&old.track.key==t.key&&old.track.unique==t.unique)old else MetadataWatch(t).also{metadataWatches[f.id]=it}
+            while(metadataWatches.size>64){val remove=metadataWatches.entries.firstOrNull{!it.value.busy&&it.key!=f.id}?:break;metadataWatches.remove(remove.key)}
+            watch.latest=f
+            val available=prefixLength(f)
+            if(watch.busy||watch.needed==Long.MAX_VALUE||available<watch.needed||f.local.path.isNullOrBlank())return
+            watch.busy=true
+            val path=f.local.path
+            metadataWorker.execute{
+                var next=Long.MAX_VALUE
+                try{
+                    if(!isClearing&&t.account==Telegram.accountId&&Library.track(t.key)?.unique==t.unique){
+                        val began=android.os.SystemClock.elapsedRealtime()
+                        val result=PrefixTags.scan(File(path),available)
+                        when(result.state){
+                            "NEED"->next=maxOf(available+1,result.needed)
+                            "READY"->{
+                                Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
+                                result.art?.let{runCatching{ArtCache.store(t,it)}}
+                                val fresh=Library.track(t.key)
+                                if(fresh!=null&&fresh.unique==t.unique) Lyrics.acceptEmbedded(fresh,result.lyrics,"prefix")
+                                Indexer.changed()
+                                Diagnostics.event("Metadata prefix: ready at "+available+" bytes / "+(android.os.SystemClock.elapsedRealtime()-began)+" ms")
+                            }
+                            else->Diagnostics.event("Metadata prefix: complete-file fallback")
+                        }
+                    }
+                }catch(_:Exception){next=Long.MAX_VALUE}
+                finally{
+                    val latest=synchronized(tagged){
+                        watch.needed=next;watch.busy=false
+                        if(metadataWatches[f.id]===watch&&!isClearing)watch.latest else null
+                    }
+                    // If the needed bytes arrived while parsing, process the newest snapshot.
+                    if(latest!=null&&next!=Long.MAX_VALUE&&prefixLength(latest)>=next)tags(t,latest)
+                }
+            }
+        }
+    }
     fun resolve(t:Track):TdApi.File {
         if(t.account!=Telegram.accountId || !Library.isSelected(t.account,t.chat))throw IOException("Source unavailable")
         val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId)) as TdApi.File }.getOrNull()
@@ -77,7 +129,7 @@ object Downloads {
         try {
             Library.touch(t.account,f)
             if(f.local.isDownloadingCompleted) { tags(t,f); f }
-            else {val requestAt=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L;val offset=if(pin)ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode) else 0L;val result=Telegram.call(TdApi.DownloadFile(f.id,priority,offset,0,false)) as TdApi.File;if(pin&&offset!=0L)Diagnostics.event("Range request at $offset");if(requestAt!=0L)Diagnostics.requested(Diagnostics.now()-requestAt);result}
+            else {prefixTags(t,f);val requestAt=if(pin&&Diagnostics.enabled)Diagnostics.now() else 0L;val offset=if(pin)ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode) else 0L;val result=Telegram.call(TdApi.DownloadFile(f.id,priority,offset,0,false)) as TdApi.File;if(pin&&offset!=0L)Diagnostics.event("Range request at $offset");if(requestAt!=0L)Diagnostics.requested(Diagnostics.now()-requestAt);tags(t,result);result}
         } catch(e:Exception) { if(pin)unpin(f.id);throw e }
     }
     // At most one explicit background download owns this slot. Cancel, not delete, to
@@ -139,6 +191,7 @@ object Downloads {
         if(isClearing||!allowPrefetch||!stillSafe())return null
         // Resolving a stale TDLib ID can fetch a message; do not hold the playback lock for it.
         val f=resolve(t)
+        tags(t,f)
         return synchronized(lock){
             if(isClearing||!allowPrefetch||!stillSafe())return@synchronized null
             if(f.local.isDownloadingCompleted){
@@ -162,15 +215,19 @@ object Downloads {
             prefetch=Transfer(t.account,t.key,f.id,now);urgentCancelId=null
             val requested=Telegram.call(TdApi.DownloadFile(f.id,16,0,0,false)) as TdApi.File
             Diagnostics.prefetchTransfer("started")
-            if(requested.local.isDownloadingCompleted){prefetch=null;urgentCancelId=null;tags(t,requested)}
+            tags(t,requested)
+            if(requested.local.isDownloadingCompleted){prefetch=null;urgentCancelId=null}
             requested
         }
     }
     fun unpin(id:Int) = synchronized(lock) { val n=(pins[id]?:0)-1; if(n<=0)pins.remove(id) else pins[id]=n; Unit }
     fun tags(t:Track,f:TdApi.File) {
-        if(!f.local.isDownloadingCompleted || f.local.path.isNullOrBlank())return
+        if(t.account!=Telegram.accountId||(t.unique.isNotBlank()&&t.unique!=f.remote.uniqueId))return
+        if(!f.local.isDownloadingCompleted){prefixTags(t,f);return}
+        if(f.local.path.isNullOrBlank())return
         // Read basic embedded tags once per process; no duplicate audio copy.
         synchronized(tagged) {
+            metadataWatches.remove(f.id)
             if(isClearing||!tagged.add(t.key+"/"+f.remote.uniqueId))return
             metadataWorker.execute {
                 val r=MediaMetadataRetriever()
@@ -225,7 +282,7 @@ object Downloads {
             Thread.sleep(50)
         }
         // tags() schedules under the same lock and refuses new jobs during cleanup.
-        val barrier=synchronized(tagged){metadataWorker.submit(Runnable {})}
+        val barrier=synchronized(tagged){metadataWatches.clear();metadataWorker.submit(Runnable {})}
         barrier.get(15,TimeUnit.SECONDS)
         protect(emptySet())
         val pending=mutableListOf<Pair<Library.Cached,Boolean>>()

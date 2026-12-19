@@ -103,21 +103,68 @@ object PersonalSync {
         }
     }
     private fun checkAccount(a:Long){check(Telegram.accountId==a&&Telegram.isReady()&&Telegram.isConnected()&&enabled()){"Account changed, offline or sync disabled"}}
+    fun detail():String{
+        val a=Telegram.accountId;if(a==0L||!enabled())return "Disabled"
+        val confirmed=local(a).getLong("lastConfirmed",0)
+        val time=if(confirmed==0L)"No confirmed synchronization yet"else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(confirmed))
+        val sent=local(a).getLong("lastUpload",0)
+        val upload=if(sent==0L)"No upload confirmed on this device"else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(sent))
+        return "${if(!Telegram.isConnected())"Waiting for Telegram connection" else status}\nLast sync: $time\nLast upload: $upload"
+    }
     fun request(force:Boolean=false){
-        val a=Telegram.accountId;if(a==0L||!enabled()||!Telegram.isConnected())return
+        val a=Telegram.accountId;if(a==0L||!enabled())return
+        if(!Telegram.isConnected()){status="Waiting for Telegram connection";return}
         val now=SystemClock.elapsedRealtime()
         if(!force&&lastRequest!=0L&&now-lastRequest<300000L)return
         if(!running.compareAndSet(false,true)){if(force)again.set(true);return}
         lastRequest=now;status="Synchronizing…"
         worker.execute{
-            try{status=sync(a)}
+            try{
+                status=sync(a)
+                if(status=="Synchronized"){
+                    local(a).edit().putLong("lastConfirmed",System.currentTimeMillis()).apply()
+                    if(LyricsCloud.enabled())try{
+                        LyricsCloud.publish(a,local(a).getLong("savedChat",0),PersonalStore.device())
+                    }catch(e:Exception){LyricsCloud.failure(e)}
+                }
+            }
             catch(e:Exception){status="Pending: ${e.message?.take(160)?:e.javaClass.simpleName}";PersonalStore.worker.execute{if(a==Telegram.accountId)runCatching{PersonalStore.reload(a);PersonalStore.changed()}}}
             finally{running.set(false);if(again.getAndSet(false))request(true)}
         }
     }
     fun sent(m:TdApi.Message){
         val content=m.content as? TdApi.MessageDocument?:return
-        if(content.caption.text.startsWith("$MARKER "))request(true)
+        val a=Telegram.accountId
+        if(a==0L)return
+        if(LyricsCloud.matches(m)){
+            worker.execute{runCatching{LyricsCloud.confirm(a,m)}.onFailure{if(it is Exception)LyricsCloud.failure(it)}}
+        }else if(content.caption.text.startsWith("$MARKER ")){
+            // On confirmed sends, acknowledge the exact staged batch directly instead of
+            // relying on Telegram's asynchronous text-search indexing.
+            worker.execute{
+                runCatching{confirmSent(a,m)}
+                if(a==Telegram.accountId)request(true)
+            }
+        }
+    }
+    private fun confirmSent(a:Long,m:TdApi.Message){
+        checkAccount(a)
+        val p=local(a)
+        if(m.chatId!=p.getLong("savedChat",0)||m.sendingState!=null)return
+        val content=m.content as? TdApi.MessageDocument?:return
+        val id=PersonalStore.device();val parts=content.caption.text.split(' ')
+        if(parts.size!=3||parts[0]!=MARKER||parts[1]!=id||parts[2]!=p.getString("pendingV2Hash",null)||!parts[2].matches(Regex("[0-9a-f]{64}")))return
+        val hash=parts[2]
+        if(content.document.fileName!="replay-personal-$id-$hash.json.gz")return
+        val dir=File(app.cacheDir,"replay-personal-v2-out/$a/$id/$hash")
+        val file=File(dir,content.document.fileName)
+        if(!file.isFile||file.length() !in 1L..MAX_COMPRESSED.toLong())return
+        val raw=PersonalWire.read(file,MAX_BYTES);require(PersonalWire.digest(raw)==hash)
+        val records=decode(a,id,raw,2)
+        PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.receive(a,"v2:$hash",records,true)}.get()
+        p.edit().remove("pendingV2").remove("pendingV2Hash").remove("pendingV2At").putLong("lastConfirmed",System.currentTimeMillis()).putLong("lastUpload",System.currentTimeMillis()).commit()
+        dir.deleteRecursively()
+        status="Upload confirmed · ${PersonalStore.pendingCount(a)} records pending"
     }
     private fun scan(a:Long,chat:Long,marker:String,cutoff:Long,accept:(TdApi.Message)->Unit){
         var from=0L
@@ -135,6 +182,8 @@ object PersonalSync {
         checkAccount(a)
         val chat=(Telegram.call(TdApi.CreatePrivateChat(a,false)) as TdApi.Chat).id
         val id=PersonalStore.device();val p=local(a)
+        p.edit().putLong("savedChat",chat).apply()
+        status="Checking Saved Messages…"
         val now=System.currentTimeMillis()/1000
         val full=now-p.getLong("v2FullAt",0)>86400L||p.getLong("v2ScanAt",0)>now
         val cutoff=if(full)0L else (p.getLong("v2ScanAt",0)-172800L).coerceAtLeast(0)
@@ -152,6 +201,7 @@ object PersonalSync {
             if(hash!=null)require(PersonalWire.digest(raw)==hash){"Personal batch digest mismatch"}
             val records=decode(a,owner,raw,version)
             PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.receive(a,token,records,version==2&&owner==id)}.get()
+            if(version==2&&owner==id)p.edit().putLong("lastUpload",System.currentTimeMillis()).apply()
             imported=true
         }
         // Read V1 snapshots without editing or deleting them, including later updates from old clients.
@@ -231,13 +281,18 @@ object PersonalSync {
                 document=TdApi.InputDocument().apply{document=TdApi.InputFileLocal(out.absolutePath);thumbnail=null;disableContentTypeDetection=true}
                 caption=TdApi.FormattedText("$MARKER $id $hash",emptyArray())
             }
+            status="Uploading ${records.size} personal records…"
+            // Persist identity before SendMessage; a success event may be delivered immediately.
+            p.edit().putString("pendingV2Hash",hash).putLong("pendingV2At",System.currentTimeMillis()).remove("pendingV2").commit()
+            checkAccount(a)
             val sent=Telegram.call(TdApi.SendMessage().apply{chatId=chat;inputMessageContent=content}) as TdApi.Message
             if(sent.sendingState!=null){
                 p.edit().putLong("pendingV2",sent.id).putString("pendingV2Hash",hash).putLong("pendingV2At",System.currentTimeMillis()).commit()
-                return "Waiting for Telegram upload"
+                return "Waiting for Telegram upload (${records.size} records)"
             }
             checkAccount(a)
             PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.receive(a,"v2:$hash",records,true)}.get()
+            p.edit().remove("pendingV2").remove("pendingV2Hash").remove("pendingV2At").putLong("lastConfirmed",System.currentTimeMillis()).putLong("lastUpload",System.currentTimeMillis()).commit()
             dir.deleteRecursively()
         }
         val remaining=PersonalStore.pendingCount(a)

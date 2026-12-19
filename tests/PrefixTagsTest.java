@@ -1,0 +1,66 @@
+package replay.app;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
+public final class PrefixTagsTest {
+    private static void check(boolean yes,String message){if(!yes)throw new AssertionError(message);}
+    private static byte[] utf(String text){return text.getBytes(StandardCharsets.UTF_8);}
+    private static void le(ByteArrayOutputStream o,int v){for(int i=0;i<4;i++)o.write(v >>> (i*8));}
+    private static byte[] comments(String... tags)throws Exception{
+        ByteArrayOutputStream o=new ByteArrayOutputStream();
+        le(o,4);o.write(utf("test"));le(o,tags.length);
+        for(String t:tags){byte[] b=utf(t);le(o,b.length);o.write(b);}return o.toByteArray();
+    }
+    private static void block(ByteArrayOutputStream o,int type,byte[] content)throws Exception{
+        o.write(type);o.write(content.length>>16);o.write(content.length>>8);o.write(content.length);o.write(content);
+    }
+    private static byte[] flac(String... tags)throws Exception{
+        ByteArrayOutputStream o=new ByteArrayOutputStream();o.write(utf("fLaC"));
+        byte[] stream=new byte[34];long bits=(48000L<<44)|(2L*48000);
+        for(int i=17;i>=10;i--){stream[i]=(byte)bits;bits>>>=8;}
+        block(o,0,stream);block(o,1,new byte[100]);block(o,0x84,comments(tags));return o.toByteArray();
+    }
+    private static void page(ByteArrayOutputStream out,byte[] packet,int seq,int flag)throws Exception{
+        check(packet.length<255,"fixture packet");
+        byte[] h=new byte[27];System.arraycopy(utf("OggS"),0,h,0,4);h[5]=(byte)flag;h[18]=(byte)seq;h[26]=1;
+        out.write(h);out.write(packet.length);out.write(packet);
+    }
+    private static byte[] ogg(boolean opus,String... tags)throws Exception{
+        ByteArrayOutputStream o=new ByteArrayOutputStream();
+        byte[] id=opus?utf("OpusHead"):new byte[]{1,'v','o','r','b','i','s'};
+        page(o,id,0,2);
+        ByteArrayOutputStream c=new ByteArrayOutputStream();
+        if(opus)c.write(utf("OpusTags"));else{c.write(3);c.write(utf("vorbis"));}
+        c.write(comments(tags));if(!opus)c.write(1);
+        page(o,c.toByteArray(),1,0);return o.toByteArray();
+    }
+    public static void main(String[] args)throws Exception{
+        File f=File.createTempFile("replay-prefix",".bin");
+        try{
+            byte[] flac=flac("TITLE=Example","ARTIST=Test","ALBUM=Collection","GENRE=Electronic","LYRICS=[00:01.00]Test line");
+            // A sparse file may report a huge length even though only a prefix is trustworthy.
+            try(RandomAccessFile r=new RandomAccessFile(f,"rw")){r.write(flac);r.setLength(50L*1024*1024);}
+            PrefixTags.Result r=PrefixTags.scan(f,4);
+            check(r.state.equals("NEED")&&r.needed==8,"need first metadata header");
+            r=PrefixTags.scan(f,flac.length-1);
+            check(r.state.equals("NEED")&&r.needed==flac.length,"never read unverified sparse tail");
+            r=PrefixTags.scan(f,flac.length);
+            check(r.state.equals("READY")&&r.duration==2&&r.genre.equals("Electronic")&&r.title.equals("Example"),"FLAC metadata before audio");
+            check(r.lyrics.state.equals("PRESENT")&&r.lyrics.text.contains("Test line"),"embedded synced lyrics");
+            byte[] noLyrics=flac("TITLE=Example");Files.write(f.toPath(),noLyrics);
+            check(PrefixTags.scan(f,noLyrics.length).lyrics.state.equals("ABSENT"),"verified absent");
+            for(boolean opus:new boolean[]{true,false}){
+                byte[] ogg=ogg(opus,"TITLE=Ogg","LYRICS=Test line");Files.write(f.toPath(),ogg);
+                check(PrefixTags.scan(f,ogg.length-1).state.equals("NEED"),"incomplete comment");
+                r=PrefixTags.scan(f,ogg.length);
+                check(r.state.equals("READY")&&r.title.equals("Ogg")&&r.lyrics.state.equals("PRESENT"),"Ogg metadata");
+            }
+            Files.write(f.toPath(),utf("ID3abc"));
+            check(PrefixTags.scan(f,6).state.equals("FALLBACK"),"ID3 trailer fallback");
+            byte[] broken=flac.clone();broken[4]=4;Files.write(f.toPath(),broken);
+            check(PrefixTags.scan(f,broken.length).state.equals("FALLBACK"),"invalid STREAMINFO");
+        }finally{f.delete();}
+    }
+}

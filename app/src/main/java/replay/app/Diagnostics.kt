@@ -149,6 +149,8 @@ object Diagnostics {
                 appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
                 appendLine("Last index: $indexSummary")
                 appendLine(Lyrics.debug())
+                appendLine("Personal lyric cache: ${LyricsCloud.debug()}")
+                appendLine("Account sync: ${if(PersonalSync.enabled())PersonalSync.status else "disabled"}")
                 appendLine("Last library query: ${ms(searchMs)} / ${searchCount?:"—"} rows")
                 appendLine("\nLatency samples (ms): n / P50 / P95 / P99")
                 for((name,q) in samples){

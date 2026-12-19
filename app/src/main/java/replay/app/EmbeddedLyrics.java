@@ -18,7 +18,7 @@ public final class EmbeddedLyrics {
         public final String state,text;
         Result(String state,String text){this.state=state;this.text=text;}
     }
-    private static final class Found {
+    static final class Found {
         boolean present,unknown;
         String text="";
         void add(String s){
@@ -61,7 +61,7 @@ public final class EmbeddedLyrics {
     private static long le(byte[] b,int at){return (long)u(b[at])|((long)u(b[at+1])<<8)|((long)u(b[at+2])<<16)|((long)u(b[at+3])<<24);}
     private static long be(byte[] b,int at,int n){long v=0;for(int i=0;i<n;i++)v=(v<<8)|u(b[at+i]);return v;}
     private static int sync(byte[] b,int at){int v=0;for(int i=0;i<4;i++){if((b[at+i]&128)!=0)throw new IllegalArgumentException("Invalid synchsafe tag");v=(v<<7)|u(b[at+i]);}return v;}
-    private static boolean lyricKey(String key){
+    static boolean lyricKey(String key){
         String k=key.toUpperCase(Locale.ROOT).replace("_","").replace(" ","").replace("-","");
         return k.equals("LYRICS")||k.equals("LYRIC")||k.equals("UNSYNCEDLYRICS")||k.equals("UNSYNCHRONIZEDLYRICS")||k.equals("SYNCEDLYRICS")||k.equals("SYNCHRONIZEDLYRICS")||k.equals("USLT")||k.equals("SYLT");
     }

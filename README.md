@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.4.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.4.1.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -21,9 +21,14 @@ lyrics, automatic scrolling, line-to-position seeking, minimal playback controls
 per-track timing offset. Timings are taken from the file/provider rather than estimated.
 
 Choose **More → Lyrics** to enable manual lookup, automatic Wi-Fi lookup, or automatic lookup
-on any network. The default is embedded-only. Existing completed-file metadata extraction
-checks embedded FLAC, Vorbis/Opus, ID3 and MP4 tags first. Unsupported, ambiguous or incomplete
-metadata never triggers online lookup. No additional audio downloads are started for lyrics.
+on any network. The default is embedded-only. A bounded metadata reader checks the actual
+contiguous downloaded prefix of native FLAC and first-stream Vorbis/Opus, extracting tags
+and artwork when available before the audio transfer completes. It never trusts a sparse
+file's apparent length or reads unverified bytes. TDLib file updates advance inspection
+without extra GetFile requests. Unsupported, ambiguous or oversized metadata uses the
+completed-file reader (including ID3 and MP4); unverified metadata never triggers an
+online lookup. Ogg files without a known duration may still need completed-file metadata.
+No additional audio downloads are started for lyrics.
 When enabled, online lookups follow the existing audio prefetch window and are gated by
 playback readiness and buffer safety. Automatic lookups skip podcasts. The separate online
 text cache retains up to 32 MiB of provider lyrics per account, with negative-result and
@@ -45,8 +50,9 @@ Batches contain selected source IDs and names, preferences (appearance, playback
 cache, sort, updates and diagnostics), favorites, named playlists, podcast overrides and
 positions, and individual playback events. Telegram credentials, TDLib session/database keys,
 login information, audio files, local paths and cached file IDs are never included. The sync
-opt-in itself remains device-local. Lyrics text/cache and manual per-track timing offsets
-remain on the device.
+opt-in itself remains device-local. Manual per-track timing offsets remain on the device.
+The live account sync dialog distinguishes connection, pending upload, last completed
+synchronization and last confirmed upload.
 
 Sync on connection/foreground, backgrounding and periodically during playback; use Sync now
 for manual refresh. Each record merges by modification timestamp with a deterministic device
@@ -60,6 +66,25 @@ to 0.4.0 for bidirectional V2 synchronization: 0.3.0 cannot read the new batches
 No unrelated chats are searched. Replay does not automatically delete or compact old remote
 documents; keep them for restoration. Disabling sync does not delete previously uploaded
 documents. Remote journal checkpoint/compaction is a future improvement.
+
+### Personal lyrics cache (optional)
+
+In **More → Account sync**, enable both **Account synchronization** and **Personal lyrics cache**
+on each device. Positive downloaded lyrics are uploaded as independent, compressed
+`ReplayLyricsV1` batches (up to 16 entries, bounded by 2 MiB compressed / 4 MiB decoded).
+Existing downloaded cache entries are eligible for upload. A SHA-256 fingerprint of
+normalized title, artist, album and duration identifies the recording independently of
+audio format (differing metadata/durations may produce different fingerprints).
+Search only the account's Saved Messages for a short index token, then validate the full
+fingerprint, account, provider, time precision and payload digest. No whole-library
+download at startup: restore a matching batch when needed, before external provider lookup.
+A local result can be used immediately; a lower-precision result can be upgraded from
+the personal cache. Prefer higher timing precision, then newer results. Remote imports
+are not reuploaded; acknowledge only the exact confirmed content. Clearing the local
+cache, disabling the feature or changing devices does not delete remote documents.
+The personal cache is not end-to-end encrypted and must be used consistently with provider
+terms. Keep synchronization private; no public sharing is provided. Embedded lyrics,
+negative results and timing-offset corrections are never published to this cache.
 
 A play counts after 10 seconds of actual playback, or half the duration for very short tracks
 (minimum one second); seeking or buffering alone does not count. Time is sampled from the media

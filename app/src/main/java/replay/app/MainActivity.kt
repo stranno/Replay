@@ -282,17 +282,33 @@ class MainActivity:ComponentActivity(){
                 if(Lyrics.third()){Library.prefs().edit().putBoolean("lyricsLyrically",false).apply();Lyrics.settingsChanged()}
                 else AlertDialog.Builder(this).setTitle("Lyrically (optional)").setMessage("Allows public iTunes catalogue matching and the third-party Lyrically service. Availability and rights may vary. No Apple account or login is used.").setNegativeButton("Cancel",null).setPositiveButton("Enable"){_,_->Library.prefs().edit().putBoolean("lyricsLyrically",true).apply();Lyrics.settingsChanged()}.show()
             }
-            .setNegativeButton("Clear online cache"){_,_->AlertDialog.Builder(this).setTitle("Clear downloaded lyrics?").setMessage("Embedded lyrics and timing offsets are retained.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->Lyrics.clearRemote()}.show()}
+            .setNegativeButton("Clear online cache"){_,_->AlertDialog.Builder(this).setTitle("Clear downloaded lyrics?").setMessage("Embedded lyrics and timing offsets are retained. If the personal lyrics cache is enabled, previously uploaded lyrics can be restored.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->Lyrics.clearRemote()}.show()}
             .show()
     }
     private fun personalSyncMenu(){
         if(readyAccount==0L)return
-        val enabled=PersonalSync.enabled()
-        AlertDialog.Builder(this).setTitle("Account sync")
-            .setMessage("Replay stores compressed incremental JSON records in your Telegram Saved Messages: configuration, selected sources, favorites, playlists, listening history, counts and podcast positions. It is not end-to-end encrypted. Telegram credentials, session keys and audio files are never included. Enable separately on each device.\n\nStatus: ${if(enabled)PersonalSync.status else "Disabled"}")
-            .setNeutralButton(if(enabled)"Disable" else "Enable"){_,_->PersonalSync.enable(!enabled)}
-            .setPositiveButton(if(enabled)"Sync now" else "Close"){_,_->if(enabled){PersonalSync.request(true);Toast.makeText(this,"Account sync requested",Toast.LENGTH_SHORT).show()}}
-            .setNegativeButton("Cancel",null).show()
+        val account=readyAccount
+        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;val pad=(24*resources.displayMetrics.density).toInt();setPadding(pad,pad/2,pad,pad/2)}
+        val explanation=TextView(this).apply{text="Sync configuration, sources, playlists, favorites and listening history as incremental compressed JSON in Telegram Saved Messages. Not end-to-end encrypted. No credentials or audio files."}
+        val sync=Switch(this).apply{text="Account synchronization";isChecked=PersonalSync.enabled()}
+        val lyrics=Switch(this).apply{text="Personal lyrics cache";isChecked=LyricsCloud.configured();isEnabled=sync.isChecked}
+        val hint=TextView(this).apply{text="Optional: store downloaded lyrics in separate compressed documents and retrieve them on demand. Enable on each device. Clearing the local cache does not delete these documents."}
+        val live=TextView(this)
+        layout.addView(explanation);layout.addView(sync);layout.addView(lyrics);layout.addView(hint);layout.addView(live)
+        sync.setOnCheckedChangeListener{_,on->PersonalSync.enable(on);lyrics.isEnabled=on}
+        lyrics.setOnCheckedChangeListener{_,on->LyricsCloud.enable(on)}
+        val dialog=AlertDialog.Builder(this).setTitle("Account sync").setView(ScrollView(this).apply{addView(layout)})
+            .setPositiveButton("Sync now",null).setNegativeButton("Close",null).create()
+        dialog.show()
+        val refresh=object:Runnable{override fun run(){
+            if(!dialog.isShowing||readyAccount!=account)return
+            live.text="\nPersonal data: ${PersonalSync.detail()}\n\nLyrics cache: ${LyricsCloud.debug()}"
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=PersonalSync.enabled()
+            handler.postDelayed(this,500)
+        }}
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{PersonalSync.request(true)}
+        dialog.setOnDismissListener{handler.removeCallbacks(refresh)}
+        handler.post(refresh)
     }
     private fun createPlaylist(track:Track?=null){
         val a=readyAccount;if(a==0L)return

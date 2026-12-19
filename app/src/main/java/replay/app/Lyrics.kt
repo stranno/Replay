@@ -24,17 +24,18 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 internal data class LyricUi(val source:String="",val lyrics:LyricText?=null,val status:String="Waiting for audio metadata",val offset:Long=0,val canFetch:Boolean=false)
-private data class LyricRecord(val status:String,val source:String,val raw:String,val quality:Int,val expires:Long)
-private object LyricStore {
+internal data class LyricRecord(val status:String,val source:String,val raw:String,val quality:Int,val expires:Long,val obtained:Long=0)
+internal data class CloudLyric(val fingerprint:String,val record:LyricRecord)
+internal object LyricStore {
     private lateinit var helper:SQLiteOpenHelper
     fun init(c:Context){
-        helper=object:SQLiteOpenHelper(c.applicationContext,"lyrics.db",null,1){
+        helper=object:SQLiteOpenHelper(c.applicationContext,"lyrics.db",null,2){
             override fun onCreate(db:SQLiteDatabase){
                 db.execSQL("CREATE TABLE embedded(account INTEGER NOT NULL, track TEXT NOT NULL, identity TEXT NOT NULL, status TEXT NOT NULL, raw TEXT NOT NULL, PRIMARY KEY(account,track,identity))")
-                db.execSQL("CREATE TABLE remote(account INTEGER NOT NULL, fingerprint TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, raw TEXT NOT NULL, quality INTEGER NOT NULL, expires INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(account,fingerprint))")
+                db.execSQL("CREATE TABLE remote(account INTEGER NOT NULL, fingerprint TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, raw TEXT NOT NULL, quality INTEGER NOT NULL, expires INTEGER NOT NULL, touched INTEGER NOT NULL, cloud INTEGER NOT NULL DEFAULT 0, accessed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,fingerprint))")
                 db.execSQL("CREATE TABLE offsets(account INTEGER NOT NULL, track TEXT NOT NULL, identity TEXT NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY(account,track,identity))")
             }
-            override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported lyrics schema")
+            override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){if(oldVersion<2){db.execSQL("ALTER TABLE remote ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0");db.execSQL("ALTER TABLE remote ADD COLUMN accessed INTEGER NOT NULL DEFAULT 0");db.execSQL("UPDATE remote SET accessed=touched")}}
         }
         helper.setWriteAheadLoggingEnabled(true)
     }
@@ -46,24 +47,55 @@ private object LyricStore {
     fun putEmbedded(t:Track,result:EmbeddedLyrics.Result){
         db.execSQL("INSERT OR REPLACE INTO embedded VALUES(?,?,?,?,?)",arrayOf(t.account,t.key,identity(t),result.state,result.text))
     }
-    fun remote(a:Long,f:String):LyricRecord?=db.rawQuery("SELECT status,source,raw,quality,expires FROM remote WHERE account=? AND fingerprint=?",arrayOf("$a",f)).use{
-        if(it.moveToFirst())LyricRecord(it.getString(0),it.getString(1),it.getString(2),it.getInt(3),it.getLong(4))else null
+    fun remote(a:Long,f:String):LyricRecord?=db.rawQuery("SELECT status,source,raw,quality,expires,touched FROM remote WHERE account=? AND fingerprint=?",arrayOf("$a",f)).use{
+        if(it.moveToFirst())LyricRecord(it.getString(0),it.getString(1),it.getString(2),it.getInt(3),it.getLong(4),it.getLong(5))else null
     }
-    fun putRemote(a:Long,f:String,result:LyricRecord){
+    @Synchronized fun putRemote(a:Long,f:String,result:LyricRecord,fromCloud:Boolean=false){
+        val obtained=result.obtained.takeIf{it>0}?:System.currentTimeMillis()
+        val old=remote(a,f)
+        if(old?.status=="FOUND"){
+            if(result.status!="FOUND"||old.quality>result.quality)return
+            if(old.quality==result.quality){
+                // Content already present remotely is acknowledged without republishing it.
+                if(old.raw==result.raw&&old.source==result.source){
+                    if(fromCloud)db.execSQL("UPDATE remote SET cloud=1 WHERE account=? AND fingerprint=? AND raw=? AND source=?",arrayOf(a,f,result.raw,result.source))
+                    return
+                }
+                if(old.obtained>obtained||(old.obtained==obtained&&old.source+"\u0000"+old.raw>=result.source+"\u0000"+result.raw))return
+            }
+        }
         val d=db;d.beginTransaction()
         try{
-            d.execSQL("INSERT OR REPLACE INTO remote VALUES(?,?,?,?,?,?,?,?)",arrayOf(a,f,result.status,result.source,result.raw,result.quality,result.expires,System.currentTimeMillis()))
+            d.execSQL("INSERT OR REPLACE INTO remote(account,fingerprint,status,source,raw,quality,expires,touched,cloud,accessed) VALUES(?,?,?,?,?,?,?,?,?,?)",arrayOf(a,f,result.status,result.source,result.raw,result.quality,result.expires,obtained,if(fromCloud)1 else 0,System.currentTimeMillis()))
             // Lyrics never count against the audio cache. Retain up to 32 MiB of provider text per account.
-            d.execSQL("DELETE FROM remote WHERE account=? AND fingerprint IN (SELECT fingerprint FROM remote WHERE account=? ORDER BY touched DESC LIMIT -1 OFFSET 20000)",arrayOf(a,a))
+            d.execSQL("DELETE FROM remote WHERE account=? AND fingerprint IN (SELECT fingerprint FROM remote WHERE account=? ORDER BY accessed DESC LIMIT -1 OFFSET 20000)",arrayOf(a,a))
             var bytes=d.rawQuery("SELECT COALESCE(SUM(length(CAST(raw AS BLOB))),0) FROM remote WHERE account=?",arrayOf("$a")).use{if(it.moveToFirst())it.getLong(0)else 0L}
             if(bytes>32L*1024*1024){
-                val old=d.rawQuery("SELECT fingerprint,length(CAST(raw AS BLOB)) FROM remote WHERE account=? ORDER BY touched",arrayOf("$a")).use{c->buildList{while(c.moveToNext())add(c.getString(0) to c.getLong(1))}}
+                val old=d.rawQuery("SELECT fingerprint,length(CAST(raw AS BLOB)) FROM remote WHERE account=? ORDER BY accessed",arrayOf("$a")).use{c->buildList{while(c.moveToNext())add(c.getString(0) to c.getLong(1))}}
                 for((id,n) in old){if(bytes<=32L*1024*1024)break;d.delete("remote","account=? AND fingerprint=?",arrayOf("$a",id));bytes-=n}
             }
             d.setTransactionSuccessful()
         }finally{d.endTransaction()}
     }
-    fun clear(a:Long){db.delete("remote","account=?",arrayOf("$a"))}
+    fun pending(a:Long):List<CloudLyric> = db.rawQuery("SELECT fingerprint,source,raw,quality,touched FROM remote WHERE account=? AND status='FOUND' AND cloud=0 ORDER BY touched LIMIT 16",arrayOf("$a")).use{c->
+        buildList{
+            var bytes=0
+            while(c.moveToNext()){
+                val raw=c.getString(2);bytes+=raw.toByteArray(Charsets.UTF_8).size+1024
+                if(bytes>1024*1024&&isNotEmpty())break
+                add(CloudLyric(c.getString(0),LyricRecord("FOUND",c.getString(1),raw,c.getInt(3),Long.MAX_VALUE,c.getLong(4))))
+            }
+        }
+    }
+    fun acknowledge(a:Long,records:List<CloudLyric>){
+        val d=db;d.beginTransaction()
+        try{
+            for(x in records){val r=x.record;d.execSQL("UPDATE remote SET cloud=1 WHERE account=? AND fingerprint=? AND source=? AND raw=? AND quality=? AND touched=?",arrayOf(a,x.fingerprint,r.source,r.raw,r.quality,r.obtained))}
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
+    }
+    fun pendingCount(a:Long)=db.rawQuery("SELECT count(*) FROM remote WHERE account=? AND status='FOUND' AND cloud=0",arrayOf("$a")).use{it.moveToFirst();it.getInt(0)}
+    @Synchronized fun clear(a:Long){db.delete("remote","account=?",arrayOf("$a"))}
     fun offset(t:Track)=db.rawQuery("SELECT ms FROM offsets WHERE account=? AND track=? AND identity=?",arrayOf("${t.account}",t.key,identity(t))).use{if(it.moveToFirst())it.getLong(0)else 0L}
     fun offset(t:Track,ms:Long){db.execSQL("INSERT OR REPLACE INTO offsets VALUES(?,?,?,?)",arrayOf(t.account,t.key,identity(t),ms.coerceIn(-15000,15000)))}
 }
@@ -79,6 +111,8 @@ internal object Lyrics {
     val revision:StateFlow<Int> get()=revisionValue
     private val revisions=AtomicInteger()
     private fun changed(){revisionValue.value=revisions.incrementAndGet()}
+    fun cloudChanged(){changed()}
+    fun cloudUploadSafe()=current==null||allowCurrent
     @Volatile private var visible:String?=null
     @Volatile private var manual:String?=null
     @Volatile private var queue:List<String> = emptyList()
@@ -88,6 +122,7 @@ internal object Lyrics {
     @Volatile private var lastPlan=0L
     @Volatile private var activeStatus="idle"
     private val cooldown=hashMapOf<String,Long>() // network worker only
+    private val cloudChecks=hashMapOf<String,Long>()
     private val attempts=hashMapOf<String,Long>() // delay repeated checks for uninspected tracks
     private val hits=AtomicInteger();private val requests=AtomicInteger();private val embeddedHits=AtomicInteger()
     @Volatile private var lastLatency=0L
@@ -108,9 +143,16 @@ internal object Lyrics {
         if(old!=null&&old.status!="UNKNOWN")return
         val started=SystemClock.elapsedRealtime()
         val r=EmbeddedLyrics.scan(File(path))
+        acceptEmbedded(t,r,"complete")
+        Diagnostics.event("Lyrics: complete metadata ${SystemClock.elapsedRealtime()-started} ms")
+    }
+    fun acceptEmbedded(t:Track,r:EmbeddedLyrics.Result,origin:String){
+        if(t.account!=Telegram.accountId)return
+        val old=LyricStore.embedded(t)
+        if(old?.status=="PRESENT"&&r.state!="PRESENT")return
         LyricStore.putEmbedded(t,r)
         if(r.state=="PRESENT")embeddedHits.incrementAndGet()
-        Diagnostics.event("Lyrics: embedded ${r.state.lowercase()} in ${SystemClock.elapsedRealtime()-started} ms")
+        Diagnostics.event("Lyrics: embedded ${r.state.lowercase()} / $origin")
         changed();kick()
     }
     fun safety(key:String?,ready:Boolean,background:Boolean){
@@ -139,7 +181,7 @@ internal object Lyrics {
             val parsed=LyricText.parse(local.raw)
             return LyricUi("Embedded",parsed.takeIf{it.lines.isNotEmpty()},"Embedded lyrics could not be decoded",offset)
         }
-        if(local==null)return LyricUi(status="Waiting for completed audio metadata…",offset=offset)
+        if(local==null)return LyricUi(status="Waiting for audio metadata…",offset=offset)
         if(local.status!="ABSENT")return LyricUi(status="This metadata could not be verified; online lookup skipped.",offset=offset)
         val fp=fingerprint(t)?:return LyricUi(status="Accurate title, artist and duration are required.",offset=offset)
         val remote=LyricStore.remote(t.account,fp)
@@ -149,6 +191,7 @@ internal object Lyrics {
         }
         val state=when{
             mode()==0->"Online lyrics are disabled."
+            activeStatus=="personal cache"&&visible==key->"Checking personal lyrics cache…"
             activeStatus=="fetching"&&visible==key->"Searching for lyrics…"
             remote?.status=="MISS"&&remote.expires>System.currentTimeMillis()->"No matching lyrics found."
             remote?.status=="RETRY"&&remote.expires>System.currentTimeMillis()->"Provider unavailable. Try again later."
@@ -198,10 +241,26 @@ internal object Lyrics {
                 attempts[key]=now+5000;continue
             }
             val fp=fingerprint(t)?:continue
+            val checkKey="$a/$fp"
             val old=LyricStore.remote(a,fp)
-            if(!explicit&&old!=null&&(old.status=="FOUND"||old.expires>System.currentTimeMillis())){
+            if(!explicit&&old!=null&&((old.status=="FOUND"&&(old.quality==2||!LyricsCloud.enabled()||(cloudChecks[checkKey]?:0)>now))||(old.status!="FOUND"&&old.expires>System.currentTimeMillis()&&(!LyricsCloud.enabled()||(cloudChecks[checkKey]?:0)>now)))){
                 hits.incrementAndGet();attempts[key]=now+60000;continue
             }
+            // The account cache is tried before a provider, but never before verified embedded tags.
+            if(LyricsCloud.enabled()&&(old?.status!="FOUND"||!explicit&&(old?.quality?:0)<2)&&(explicit||(cloudChecks[checkKey]?:0)<=now)){
+                activeStatus="personal cache";changed()
+                val cloudResult=runCatching{LyricsCloud.lookup(a,fp){eligible(t,explicit)}}
+                cloudChecks[checkKey]=now+if(cloudResult.isSuccess)900000L else 120000L
+                if(a!=Telegram.accountId)return
+                val restored=LyricStore.remote(a,fp)
+                if(restored?.status=="FOUND"){
+                    hits.incrementAndGet();attempts[key]=now+60000
+                    if(explicit&&manual==key)manual=null
+                    activeStatus="idle";changed();return
+                }
+                if(!eligible(t,explicit)){activeStatus="idle";changed();return}
+            }
+            if(!explicit&&old!=null&&old.status!="FOUND"&&old.expires>System.currentTimeMillis()){attempts[key]=now+60000;activeStatus="idle";changed();continue}
             activeStatus="fetching";changed()
             val started=SystemClock.elapsedRealtime()
             val result=lookup(t){eligible(t,explicit)}
@@ -209,7 +268,10 @@ internal object Lyrics {
             if(a!=Telegram.accountId)return
             if(eligible(t,explicit)){
                 if(result!=null){
-                    if(old?.status!="FOUND"||result.status=="FOUND"&&result.quality>=(old?.quality?:-1)) LyricStore.putRemote(a,fp,result)
+                    if(old?.status!="FOUND"||result.status=="FOUND"&&result.quality>=(old?.quality?:-1)) {
+                        LyricStore.putRemote(a,fp,result)
+                        if(result.status=="FOUND"&&LyricsCloud.enabled())PersonalSync.request()
+                    }
                     Diagnostics.event("Lyrics: ${result.source.ifBlank{"providers"}} ${result.status.lowercase()} / ${lastLatency} ms")
                 }
                 if(explicit&&manual==key)manual=null
@@ -218,6 +280,7 @@ internal object Lyrics {
         }
         activeStatus="idle"
         if(attempts.size>200){attempts.keys.retainAll(target.toSet())}
+        if(cloudChecks.size>2000)cloudChecks.entries.removeAll{it.value<now}
     }
     private class HttpError(val code:Int):IOException("HTTP $code")
     private fun enc(v:String)=URLEncoder.encode(v,"UTF-8")

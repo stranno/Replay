@@ -22,8 +22,11 @@ class LyricsTest(unittest.TestCase):
             subprocess.run(compiler+["-d",output,str(ROOT/"app/src/main/java/replay/app/LyricText.java"),
                                      str(ROOT/"app/src/main/java/replay/app/EmbeddedLyrics.java"),
                                      str(ROOT/"app/src/main/java/replay/app/PersonalWire.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/PrefixTags.java"),
+                                     str(ROOT/"tests/PrefixTagsTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.PrefixTagsTest"],check=True)
 
 if __name__=="__main__":
     unittest.main()
