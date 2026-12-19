@@ -277,6 +277,8 @@ internal object MetadataExtractor {
      * store a partial cover, or assert that embedded lyrics are absent. */
     fun publishText(t:Track,result:PrefixTags.Result):Boolean{
         val fresh=Library.track(t.key)?.takeIf{it.unique==t.unique&&it.account==Telegram.accountId}?:return false
+        // Gain values from complete frames/comments are safe before artwork arrives.
+        if(result.gain.present()&&Library.gain(t)==null)Library.putGain(t,result.gain)
         fun changed(value:String,old:String)=value.isNotBlank()&&value!=old
         if(!changed(result.title,fresh.title)&&!changed(result.artist,fresh.artist)&&!changed(result.album,fresh.album)&&!changed(result.genre,fresh.genre)&&(result.duration<=0||result.duration==fresh.duration))return false
         Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
@@ -285,6 +287,7 @@ internal object MetadataExtractor {
     fun prefix(t:Track,result:PrefixTags.Result,notify:Boolean=true){
         if(t.account!=Telegram.accountId||Library.track(t.key)?.unique!=t.unique)return
         Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
+        Library.putGain(t,result.gain)
         result.art?.let{runCatching{ArtCache.store(t,it)}}
         val fresh=Library.track(t.key)
         if(fresh!=null&&fresh.unique==t.unique)Lyrics.acceptEmbedded(fresh,result.lyrics,"prefix")

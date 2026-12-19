@@ -26,6 +26,14 @@ import java.util.concurrent.Executors
 @UnstableApi
 class MainActivity:ComponentActivity(){
     private val updater by lazy{Updater(this)}
+    private var pendingEqImport:String?=null
+    private val advancedMenus by lazy{AdvancedMenus(this,{controller},{key->catalog.canonical(key)},{key->
+        pendingEqImport=key
+        val intent=android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply{
+            type="*/*";addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        }
+        runCatching{startActivityForResult(intent,719)}.onFailure{pendingEqImport=null;reportStatus("Cannot open file picker")}
+    })}
     private val worker=Executors.newSingleThreadExecutor();private val handler=Handler(Looper.getMainLooper())
     private lateinit var root:LinearLayout;private lateinit var body:LinearLayout;private lateinit var status:TextView
     private lateinit var header:LinearLayout
@@ -92,9 +100,14 @@ class MainActivity:ComponentActivity(){
     }
     private fun transportCommand(action:String){val p=controller?:return
         when(action){
-            "play"->if(p.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)){if(p.playWhenReady&&p.playbackState!=Player.STATE_ENDED)p.pause() else {if(p.playbackState==Player.STATE_ENDED&&p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))p.seekTo(0);p.play()}}
+            "play"->if(p.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)){if(PlaybackService.advanced()?.toggleFade()==true)return;if(p.playWhenReady&&p.playbackState!=Player.STATE_ENDED)p.pause() else {if(p.playbackState==Player.STATE_ENDED&&p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))p.seekTo(0);p.play()}}
             "previous"->if(p.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))p.seekToPreviousMediaItem()
             "next"->if(p.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))p.seekToNextMediaItem()
+            "seekBack","seekForward"->if(p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)){
+                val delta=if(action=="seekBack")-AudioOptions.seekBack()*1000L else AudioOptions.seekForward()*1000L
+                val at=(p.currentPosition+delta).coerceAtLeast(0)
+                p.seekTo(if(p.duration>0)at.coerceAtMost(p.duration) else at)
+            }
             "shuffle"->if(p.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))p.shuffleModeEnabled=!p.shuffleModeEnabled
             "repeat"->if(p.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE))p.repeatMode=when(p.repeatMode){Player.REPEAT_MODE_OFF->Player.REPEAT_MODE_ALL;Player.REPEAT_MODE_ALL->Player.REPEAT_MODE_ONE;else->Player.REPEAT_MODE_OFF}
         }
@@ -182,12 +195,17 @@ class MainActivity:ComponentActivity(){
         // Resolve against the visible quality and deduplicate if two previously
         // ungrouped rows merged during a metadata refresh.
         val chosenKey=catalog.representative(snapshot[index].key)
-        val rows=snapshot.mapNotNull{tracksByKey[catalog.representative(it.key)]}.distinctBy{it.key}
+        val resolved=snapshot.mapNotNull{tracksByKey[catalog.representative(it.key)]}.distinctBy{it.key}
+        val smart=shuffle&&AudioOptions.smart()
+        val rows=if(smart){
+            val byKey=resolved.associateBy{it.key}
+            SmartShuffle.order(resolved.map{SmartShuffle.Entry(it.key,it.artist,ui.personal.stats[it.key]?.lastPlayed?:0L)},chosenKey,java.util.Random(),System.currentTimeMillis()).mapNotNull{byKey[it]}
+        }else resolved
         val chosenIndex=rows.indexOfFirst{it.key==chosenKey}
         if(chosenIndex<0)return
         // Preserve the existing bounded Binder calls and prepare immediately.
         val start=(chosenIndex-50).coerceAtLeast(0);val end=(chosenIndex+50).coerceAtMost(rows.size)
-        if(p.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))p.shuffleModeEnabled=shuffle
+        if(p.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))p.shuffleModeEnabled=shuffle&&!smart
         val chosen=rows[chosenIndex]
         val pos=if(ui.personal.podcast(chosen))ui.personal.positions[chosen.key]?.takeIf{it>=5000L&&(chosen.duration<=0||it<chosen.duration*1000L-5000L)}?:0L else 0L
         p.setMediaItems(rows.subList(start,end).map{it.item()},chosenIndex-start,pos);p.prepare();p.play()
@@ -268,8 +286,10 @@ class MainActivity:ComponentActivity(){
         override fun toggleSource(choice:ChatChoice){ui.picker?.let{p->if(!p.saving){val selected=p.selected.toMutableMap();if(choice.id in selected)selected.remove(choice.id)else selected[choice.id]=choice.name;ui.picker=p.copy(selected=selected)}}}
         override fun saveSources()=savePicker()
         override fun closeSources(){if(ui.picker?.saving!=true){pickerGeneration++;ui.picker=null}}
-        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Resume metadata indexing","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"))){_,i->when(i){0,1->this@MainActivity.sync(i==1);2->MetadataIndexer.resume(true);3->metadataProgress();4->metadataNetwork()}}.show()}
+        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"))){_,i->when(i){0,1->{this@MainActivity.sync(i==1);MetadataIndexer.resume(true)};2->metadataProgress();3->metadataNetwork()}}.show()}
         override fun settings()=this@MainActivity.settings()
+        override fun audio()=advancedMenus.audio()
+        override fun advanced()=advancedMenus.playback()
         override fun quality()=qualityMenu()
         override fun diagnostics()=Diagnostics.menu(this@MainActivity){controller}
         override fun updates()=updater.menu()
@@ -406,6 +426,24 @@ class MainActivity:ComponentActivity(){
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
     override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
     override fun onPause(){foreground=false;MetadataIndexer.foreground(false);handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request(true);super.onPause()}
-    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==718)updater.permissionResult()}
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==718)updater.permissionResult()
+        if(requestCode==719){
+            val key=pendingEqImport;pendingEqImport=null
+            val uri=data?.data
+            if(resultCode!=android.app.Activity.RESULT_OK||key==null||uri==null)return
+            worker.execute{
+                val result=runCatching{
+                    contentResolver.openInputStream(uri)?.use{stream->
+                        val buffer=ByteArray(4096);val bytes=java.io.ByteArrayOutputStream()
+                        while(true){val n=stream.read(buffer);if(n<0)break;if(n==0)continue;require(bytes.size()+n<=16384){"EQ file exceeds 16 KiB"};bytes.write(buffer,0,n)}
+                        bytes.toString("UTF-8").removePrefix("\uFEFF")
+                    }?:error("Cannot read selected file")
+                }
+                runOnUiThread{if(!isDestroyed)result.onSuccess{advancedMenus.imported(key,it)}.onFailure{reportStatus("EQ import: ${it.message}")}}
+            }
+        }
+    }
     override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
 }

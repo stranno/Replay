@@ -104,6 +104,8 @@ internal interface ReplayActions {
     fun closeSources()
     fun sync()
     fun quality()
+    fun audio()
+    fun advanced()
     fun settings()
     fun diagnostics()
     fun updates()
@@ -258,6 +260,8 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                                 DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
                                 DropdownMenuItem(text={Text("Quality: "+state.quality)},onClick={menu=false;actions.quality()})
                                 DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                DropdownMenuItem(text={Text("Audio processing")},onClick={menu=false;actions.audio()})
+                                DropdownMenuItem(text={Text("Advanced playback")},onClick={menu=false;actions.advanced()})
                                 DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})
                                 DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
                                 DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
@@ -642,6 +646,11 @@ private fun PlayerControls(now:NowUi,actions:ReplayActions,onQueue:()->Unit){
             }
             GlyphButton("next","Next track",enabled=now.canNext){actions.transport("next")}
             GlyphButton(if(now.repeat==1)"repeatOne" else "repeat",when(now.repeat){1->"Repeat one";2->"Repeat all";else->"Repeat off"},active=now.repeat!=0,enabled=now.canRepeat){actions.transport("repeat")}
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            OutlinedButton(onClick={actions.transport("seekBack")},enabled=now.canSeek,modifier=Modifier.weight(1f)){Text("−${AudioOptions.seekBack()}s")}
+            OutlinedButton(onClick={actions.advanced()},modifier=Modifier.weight(1f)){Text("Options")}
+            OutlinedButton(onClick={actions.transport("seekForward")},enabled=now.canSeek,modifier=Modifier.weight(1f)){Text("+${AudioOptions.seekForward()}s")}
         }
         if(now.queueSize>0)OutlinedButton(onClick=onQueue,modifier=Modifier.fillMaxWidth()){
             Glyph("queue",MaterialTheme.colorScheme.primary,Modifier.size(20.dp));Spacer(Modifier.width(10.dp));Text("Queue · ${(now.index+1).coerceAtLeast(1)} / ${now.queueSize}")

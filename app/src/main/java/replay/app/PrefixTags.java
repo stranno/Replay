@@ -18,9 +18,10 @@ public final class PrefixTags {
         public final int duration;
         public final byte[] art;
         public final EmbeddedLyrics.Result lyrics;
+        public final AudioDsp.Gain gain;
         Result(String state,long needed,Tags t) {
             this.state=state;this.needed=needed;title=t.title;artist=t.artist;album=t.album;
-            genre=t.genre;duration=t.duration;art=t.art;lyrics=t.lyrics.result();
+            genre=t.genre;duration=t.duration;art=t.art;lyrics=t.lyrics.result();gain=t.gain.result();
         }
     }
     private static final class Tags {
@@ -28,6 +29,7 @@ public final class PrefixTags {
         int duration;
         byte[] art;
         final EmbeddedLyrics.Found lyrics=new EmbeddedLyrics.Found();
+        final AudioDsp.GainTags gain=new AudioDsp.GainTags();
     }
     private static final class Need extends IOException {
         final long bytes;
@@ -137,11 +139,21 @@ public final class PrefixTags {
             int n=(int)size;
             boolean text=id.equals("TIT2")||id.equals("TT2")||id.equals("TPE1")||id.equals("TP1")||id.equals("TALB")||id.equals("TAL")||id.equals("TCON")||id.equals("TCO");
             boolean art=id.equals("APIC")||id.equals("PIC");
-            if((text||art)&&n>0){
-                if((ver==3&&(ff&224)!=0)||(ver==4&&(ff&77)!=0))throw new IOException("Unsupported ID3 frame flags");
+            boolean user=id.equals("TXXX")||id.equals("TXX");
+            if((text||art||user)&&n>0){
+                if((ver==3&&(ff&224)!=0)||(ver==4&&(ff&77)!=0)){if(user){p+=n;continue;}throw new IOException("Unsupported ID3 frame flags");}
                 byte[] frame=java.util.Arrays.copyOfRange(data,p,p+n);
                 if(ver==4&&((ff&2)!=0||(flags&128)!=0))frame=unsync(frame);
-                if(text){
+                if(user){
+                    if(frame.length>1){
+                        int e=u(frame[0]),end=endText(frame,1,e),valueStart=end+(e==1||e==2?2:1);
+                        if(valueStart<frame.length){
+                            String key=new String(frame,1,end-1,charset(e)).replace("\uFEFF","").trim();
+                            String value=new String(frame,valueStart,frame.length-valueStart,charset(e)).replace("\uFEFF","").replace("\u0000","").trim();
+                            t.gain.add(key,value);
+                        }
+                    }
+                }else if(text){
                     String value=text(frame);
                     if(id.equals("TIT2")||id.equals("TT2"))t.title=value;
                     else if(id.equals("TPE1")||id.equals("TP1"))t.artist=value;
@@ -245,6 +257,7 @@ public final class PrefixTags {
                     if(key.equals("ARTIST")&&t.artist.isEmpty())t.artist=v;
                     if(key.equals("ALBUM")&&t.album.isEmpty())t.album=v;
                     if(key.equals("GENRE")&&t.genre.isEmpty())t.genre=v;
+                    t.gain.add(key,v);
                 }
                 if(key.equals("METADATA_BLOCK_PICTURE")&&t.art==null&&bytes<=ART_LIMIT*4/3){
                     try{picture(Base64.getDecoder().decode(new String(b,eq+1,bytes,StandardCharsets.US_ASCII)),t);}catch(Exception ignored){}

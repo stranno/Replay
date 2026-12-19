@@ -29,7 +29,7 @@ object Library {
     private lateinit var helper: SQLiteOpenHelper
     fun init(c: Context) {
         app = c.applicationContext
-        helper = object : SQLiteOpenHelper(app,"library.db",null,4) {
+        helper = object : SQLiteOpenHelper(app,"library.db",null,5) {
 
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL("CREATE TABLE sources(account INTEGER, chat INTEGER, name TEXT, checkpoint INTEGER DEFAULT 0, cursor INTEGER DEFAULT 0, high INTEGER DEFAULT 0, PRIMARY KEY(account,chat))")
@@ -39,6 +39,7 @@ object Library {
                 db.execSQL("CREATE TABLE cache(account INTEGER, fileId INTEGER, uniqueId TEXT, touched INTEGER, PRIMARY KEY(account,fileId))")
                 createMetadata(db)
                 createSourceTags(db)
+                createGain(db)
             }
             override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
                 if(oldVersion<4)createSourceTags(db)
@@ -55,12 +56,31 @@ object Library {
                         }
                     }
                 }
+                if(oldVersion<5){
+                    createGain(db)
+                    // Revisit metadata locally where still cached. Audio, existing tags and artwork are retained.
+                    db.execSQL("DELETE FROM metadata_status WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.account=metadata_status.account AND t.chat=metadata_status.chat AND t.message=metadata_status.message AND (lower(t.name) LIKE '%.flac' OR lower(t.name) LIKE '%.mp3' OR lower(t.name) LIKE '%.ogg' OR lower(t.name) LIKE '%.oga' OR lower(t.name) LIKE '%.opus'))")
+                }
             }
         }
         helper.setWriteAheadLoggingEnabled(true)
     }
     private fun createSourceTags(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE source_tags(account INTEGER,chat INTEGER,message INTEGER,uniqueId TEXT,title TEXT,artist TEXT,duration INTEGER,PRIMARY KEY(account,chat,message))")
+    }
+    private fun createGain(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE audio_gain(account INTEGER,chat INTEGER,message INTEGER,uniqueId TEXT,trackGain REAL,albumGain REAL,trackPeak REAL,albumPeak REAL,PRIMARY KEY(account,chat,message))")
+    }
+    fun putGain(t:Track,g:AudioDsp.Gain){
+        if(!g.present())return
+        // Guard current physical identity; never apply another quality variant's peak.
+        db.execSQL("INSERT OR REPLACE INTO audio_gain SELECT account,chat,message,uniqueId,?,?,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf(g.track,g.album,g.trackPeak,g.albumPeak,t.account,t.chat,t.message,t.unique))
+    }
+    fun gain(t:Track):AudioDsp.Gain?=db.rawQuery("SELECT trackGain,albumGain,trackPeak,albumPeak FROM audio_gain WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{c->
+        if(!c.moveToFirst())null else {
+            fun number(i:Int)=if(c.isNull(i))null else c.getDouble(i)
+            AudioDsp.Gain(number(0),number(1),number(2),number(3))
+        }
     }
     fun clearMetadata(account:Long):Int{
         check(account!=0L&&account==Telegram.accountId)
@@ -86,6 +106,7 @@ object Library {
                     count+=d.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("$account","$chat","$message",unique))
                 }
             }
+            d.delete("audio_gain","account=?",arrayOf("$account"))
             d.delete("metadata_status","account=?",arrayOf("$account"))
             d.setTransactionSuccessful()
             return count
@@ -117,7 +138,7 @@ object Library {
     fun sources(account: Long): List<Source> = db.rawQuery("SELECT chat,name,checkpoint,cursor,high FROM sources WHERE account=? ORDER BY name",arrayOf(account.toString())).use { c -> buildList { while(c.moveToNext()) add(Source(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4))) } }
     fun select(account: Long, selected: Map<Long,String>) {
         val d=db; d.beginTransaction(); try {
-            for(s in sources(account)) if(s.chat !in selected) { d.delete("source_tags","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("metadata_status","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("tracks","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("sources","account=? AND chat=?",arrayOf("$account","${s.chat}")) }
+            for(s in sources(account)) if(s.chat !in selected) { d.delete("audio_gain","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("source_tags","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("metadata_status","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("tracks","account=? AND chat=?",arrayOf("$account","${s.chat}")); d.delete("sources","account=? AND chat=?",arrayOf("$account","${s.chat}")) }
             for((id,name) in selected) { d.execSQL("INSERT OR IGNORE INTO sources(account,chat,name) VALUES(?,?,?)",arrayOf(account,id,TextRepair.clean(name))); d.execSQL("UPDATE sources SET name=? WHERE account=? AND chat=?",arrayOf(TextRepair.clean(name),account,id)) }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
@@ -160,7 +181,7 @@ object Library {
         db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,genre=CASE WHEN uniqueId<>? THEN '' ELSE genre END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
         db.execSQL("INSERT OR REPLACE INTO source_tags SELECT account,chat,message,uniqueId,?,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf(t.title,t.artist,t.duration,t.account,t.chat,t.message,t.unique))
     }
-    fun remove(account:Long,chat:Long,message:Long) { db.delete("source_tags","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("metadata_status","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
+    fun remove(account:Long,chat:Long,message:Long) { db.delete("audio_gain","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("source_tags","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("metadata_status","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
     fun page(account:Long,s:Source,rows:List<Track>,cursor:Long,high:Long,finished:Boolean) {
         val d=db; d.beginTransaction(); try { if(isSelected(account,s.chat)) {
             rows.forEach(::put)

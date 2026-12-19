@@ -63,7 +63,7 @@ class PersonalStoreTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT account,token FROM sync_seen').fetchall(),[(1,'v2:hash')])
     def test_snapshot_option_allowlist(self):
         allowed=set(re.findall(r'Option\("([^"]+)","([^"]+)"',SYNC))
-        self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','qualityMode'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('playback','lyricsMode'),('playback','lyricsLyrically'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
+        self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','qualityMode'),('playback','gainMode'),('playback','musicSpeed'),('playback','podcastSpeed'),('playback','musicSilence'),('playback','podcastSilence'),('playback','seekBack'),('playback','seekForward'),('playback','smartShuffle'),('playback','fadePause'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('playback','lyricsMode'),('playback','lyricsLyrically'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
         for secret in ['apiId','apiHash','dbKey','databaseEncryptionKey']:
             self.assertNotIn(secret,SYNC)
 if __name__=='__main__':unittest.main()

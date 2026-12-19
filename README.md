@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.4.5.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -13,6 +13,34 @@ Personal Telegram music library for Android. **Development build: 0.4.5.** Repla
 - Progressive playback from TDLib's downloaded prefix, or optional wait-until-complete mode. Adaptive full-file downloads for subsequent queue items, prefetch target in minutes (default 15), audio cache target in MiB (default 512). Playback gets exclusive access to Replay’s speculative download budget during startup, seek and buffering; after playback advances and the buffer reaches 15 s, the next track downloads one at a time. Prefetch suspends below 7.5 s, and resumes at 15 s (or when buffered to the end of a shorter track). A 0-minute target disables speculative downloads. TDLib owns the sole audio copy. Cache trimming uses TDLib APIs and protects active reads and the current prefetch plan.
 - Favorites, saved playlists (add, remove, reorder, rename, delete), recent and most-played collections, listening history and per-track play counts. Podcast classification defaults to tracks of at least 20 minutes and can be overridden per track. Resume positions are local-first.
 - Opportunistic embedded title/artist/album/genre/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
+
+## Advanced audio and playback
+
+**More → Audio processing** enables optional ReplayGain (Track, Album or Automatic), a
+15-filter parametric EQ, per-output local profiles, preamp, clipping protection, stereo
+balance and optional dynamic-range compression. Paste or import AutoEq's parametric
+Equalizer APO text export (PK, LS, HS, LP, HP filters); the editor also includes a 10-band
+template. Profiles are edited as text and do not require a separate equalizer application.
+Automatic output selection uses Android's predicted media output on Android 13+; manually
+select a profile if the system cannot identify the active route. Effects are disabled by
+default, and no files are transcoded or rewritten. ReplayGain uses existing verified FLAC,
+Vorbis/Opus and ID3v2 tags, indexed by physical file identity; there is no full-track loudness
+scan. Automatic mode uses album gain for adjacent tracks of the same album/artist in an
+unshuffled queue, otherwise track gain. Missing tags use unity gain, with the other enabled
+DSP settings still applied. The PCM processing path uses 16-bit samples; the gain/peak guard
+is conservative and the DBG shows active filters, clipping and DSP timings.
+
+**More → Advanced playback** (also accessible from the full player) adds a sleep timer,
+A–B repeat, synchronized bookmarks, separate music/podcast speed (0.5–3×) and skip-silence
+preferences, configurable backward/forward seek intervals, and optional short fades when
+using the phone play/pause button. Smart shuffle biases collection shuffle away from recent
+tracks and adjacent same-artist tracks while preserving the existing collection queue. The current queue
+and position are periodically saved locally (up to 2,000 entries) and can be restored paused;
+standard shuffle order itself is not serialized. EQ profiles and output-dependent effects
+remain device-local. Update other syncing Replay installations before exchanging new settings
+and bookmark records. Media3's existing gapless playback path is retained; actual seamless
+transitions depend on files/output and need device verification. True overlapping crossfade
+is not implemented in this release.
 
 ## Lyrics
 
@@ -50,11 +78,10 @@ and statistics are projected across variants, while individual historical file r
 **DBG → Clear metadata cache** resets enriched tags and artwork while keeping audio.
 **Clear audio + metadata cache** also removes verified tracked audio files. Both reset diagnostics,
 stop playback, preserve account data and pause background enrichment. Older entries without
-stored source tags temporarily fall back to their filename. Resume metadata indexing from
-Sync to measure the benchmark wall time and completion rate. Audio-only cleanup remains available.
+stored source tags temporarily fall back to their filename. Choose Sync now to resume metadata indexing and measure the benchmark wall time and completion rate. Audio-only cleanup remains available.
 
 
-The Sync menu shows live progress, transfer statistics and a resume/retry option. Audio
+The Sync menu shows live progress, transfer statistics and an explicit Sync now action that also resumes/retries metadata indexing. Audio
 cache maintenance is triggered by accumulated observed downloaded bytes or the end of the
 scan, rather than a full cache enumeration every 24 songs. Artwork is kept separately from
 audio as content-addressed thumbnails (256 MiB budget), with artist/album fallback, identical

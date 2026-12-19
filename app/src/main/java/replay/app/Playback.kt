@@ -19,6 +19,9 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -536,6 +539,9 @@ class PlaybackService:MediaLibraryService(){
         @Volatile private var active:PlaybackService?=null
         fun clearCaches(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean =
             active?.startCacheClear(audio,metadata,done)?:false
+        internal fun advanced():AdvancedPlayback?=active?.advanced
+        fun audioDebug():String=active?.advanced?.debug()?:"DSP: unavailable"
+        fun resetAudioDiagnostics(){active?.advanced?.reset()}
         fun applyPersonalSettings(account:Long,selected:Set<Long>){active?.let{s->s.handler.post{
             if(!s.destroyed&&Telegram.accountId==account){
                 val p=Library.prefs();s.player.shuffleModeEnabled=p.getBoolean("shuffle",false);s.player.repeatMode=p.getInt("repeat",0).coerceIn(0,2)
@@ -548,6 +554,8 @@ class PlaybackService:MediaLibraryService(){
     }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
     private lateinit var ledger:PlaybackLedger
+    private lateinit var advanced:AdvancedPlayback
+    private val processor=ReplayAudioProcessor()
     private var lastPersonalSync=0L
     private lateinit var browser:CarBrowser
     // Media3 1.6.1 requests a session using an anonymous legacy placeholder
@@ -569,10 +577,16 @@ class PlaybackService:MediaLibraryService(){
     private val ids=mutableMapOf<String,Int>()
     private val completed=mutableSetOf<String>()
     private var lastTrimAt=0L
-    private val tick=object:Runnable{override fun run(){plan();ledger.tick();val now=android.os.SystemClock.elapsedRealtime();if(now-lastPersonalSync>=300000L){lastPersonalSync=now;PersonalSync.request()};handler.postDelayed(this,500)}}
+    private val tick=object:Runnable{override fun run(){plan();ledger.tick();advanced.update();val now=android.os.SystemClock.elapsedRealtime();if(now-lastPersonalSync>=300000L){lastPersonalSync=now;PersonalSync.request()};handler.postDelayed(this,500)}}
     override fun onCreate(){super.onCreate()
         browser=CarBrowser(this);CarBrowser.trace("Playback service created");browser.restore()
-        player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
+        val renderers=object:DefaultRenderersFactory(this){
+            override fun buildAudioSink(context:android.content.Context,enableFloatOutput:Boolean,enableAudioTrackPlaybackParams:Boolean):AudioSink {
+                return DefaultAudioSink.Builder(context).setEnableFloatOutput(false).setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(processor)).build()
+            }
+        }
+        player=ExoPlayer.Builder(this,renderers).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
+        advanced=AdvancedPlayback(player,processor)
         Diagnostics.attach(player)
         ledger=PlaybackLedger(player,handler)
         player.shuffleModeEnabled=Library.prefs().getBoolean("shuffle",false);player.repeatMode=Library.prefs().getInt("repeat",0).coerceIn(0,2)
@@ -611,7 +625,7 @@ class PlaybackService:MediaLibraryService(){
             }
         }).setSessionActivity(intent).build()
         player.addListener(object:Player.Listener{
-            override fun onMediaItemTransition(mediaItem:MediaItem?,reason:Int){ledger.onTransition(reason)}
+            override fun onMediaItemTransition(mediaItem:MediaItem?,reason:Int){ledger.onTransition(reason);advanced.transition(reason)}
             override fun onEvents(player:Player,events:Player.Events){
                 if(Downloads.isClearing){
                     if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
@@ -639,6 +653,7 @@ class PlaybackService:MediaLibraryService(){
             player.pause()
             player.stop()
             player.clearMediaItems()
+            advanced.clearQueue();advanced.clearLoop()
             worker.execute{
                 val result=runCatching{
                     MetadataIndexer.waitForIdle()
@@ -805,7 +820,7 @@ class PlaybackService:MediaLibraryService(){
         if(active===this){active=null;Downloads.setPrefetchAllowed(false);Lyrics.safety(null,false,false)}
         handler.removeCallbacksAndMessages(null)
         desired=null
-        ledger.close();session.release();player.release();PersonalSync.request()
+        advanced.close();ledger.close();session.release();player.release();PersonalSync.request()
         // Let pending maintenance finish, but retire speculative work if the service is gone.
         if(!Downloads.isClearing)worker.execute{
             if(active==null){Downloads.suspendPrefetch(null){active==null};Downloads.retireDemand(null){active==null}}

@@ -31,6 +31,15 @@ object PersonalSync {
         Option("playback","complete",false){it is Boolean},
         Option("playback","eventWait",true){it is Boolean},
         Option("playback","qualityMode",0){it is Int&&it in 0..1},
+        Option("playback","gainMode",0){it is Int&&it in 0..3},
+        Option("playback","musicSpeed",100){it is Int&&it in 50..300},
+        Option("playback","podcastSpeed",100){it is Int&&it in 50..300},
+        Option("playback","musicSilence",false){it is Boolean},
+        Option("playback","podcastSilence",false){it is Boolean},
+        Option("playback","seekBack",15){it is Int&&it in 5..120},
+        Option("playback","seekForward",30){it is Int&&it in 5..120},
+        Option("playback","smartShuffle",false){it is Boolean},
+        Option("playback","fadePause",false){it is Boolean},
         Option("playback","prefetch",900){it is Int&&it in 0..3600},
         Option("playback","cacheMiB",512){it is Int&&it in 64..8192},
         Option("playback","shuffle",false){it is Boolean},
@@ -85,6 +94,7 @@ object PersonalSync {
             "sources"->{require(k=="sources");sources(v)}
             "favorite","podcast"->{require(PersonalStore.validTrack(a,suffix));require(v.get("on") is Boolean)}
             "position"->{require(PersonalStore.validTrack(a,suffix));require(v.getLong("ms") in 0..604800000L)}
+            "bookmark"->{require(PersonalStore.validTrack(a,suffix));val positions=v.getJSONArray("positions");require(positions.length()<=100);for(i in 0 until positions.length())require(positions.getLong(i) in 0..604800000L)}
             "playlist"->{require(PersonalStore.validDevice(suffix));require(v.getString("name").length<=120);require(v.get("deleted") is Boolean);val keys=v.getJSONArray("tracks");require(keys.length()<=50000);require(PersonalStore.strings(keys).all{PersonalStore.validTrack(a,it)})}
             "play"->{require(PersonalStore.validDevice(suffix)&&PersonalStore.validTrack(a,v.getString("track")));require(v.getLong("started") in 1..r.updated);require(v.getLong("listened") in 0..604800000L);require(v.getString("title").length<=512&&v.getString("artist").length<=512)}
             else->error("Unknown personal record")

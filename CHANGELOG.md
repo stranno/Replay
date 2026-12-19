@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+- Add optional ReplayGain from verified embedded tags, per-file gain/peak persistence, a 15-filter PCM parametric equalizer with AutoEq/APO text import, local output profiles, preamp, conservative clipping protection, balance, compression and DSP diagnostics.
+- Revisit supported metadata after schema migration without dropping audio, personal data or existing tags/artwork. Explicit Sync now also resumes and retries background metadata indexing.
+- Add separate music/podcast speed and silence skipping, configurable seek intervals, sleep timer, A–B repeat, bookmarks, smart collection shuffle and explicit paused queue restoration. Short phone transport fades are optional.
+- Keep audio streaming and the existing Media3 gapless path; overlapping crossfade and on-device gapless verification remain pending. No source audio is transcoded by Replay.
+- Extend host tests for tagged gains, EQ profile parsing, PCM filters, smart shuffle and personal-setting validation.
+
 ## 0.4.5
 - Fix an Android regex incompatibility that prevented the library from loading after variant grouping was introduced. Normalize Unicode whitespace without regex and retain existing metadata, caches and personal records.
 - Add Unicode normalization and grouping regression checks.
