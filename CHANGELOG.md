@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4
+- Add conservative recording grouping within each selected Telegram chat/topic, with High quality and Data saver selection. Keep the actual audio IDs, independent file caches and existing playback queues intact.
+- Project favorites, saved playlists and listening history/statistics through recording aliases without deleting prior physical-file records; select the appropriate variant in the phone library and Android Auto browser.
+- Add metadata-only and combined audio/metadata cache reset from DBG; pause enrichment, retain account/personal data and restore raw source tags where available. Report indexing benchmark wall time and completion rate.
+- Add regression tests for variant matching, bitrate ranking and account-scoped metadata reset.
+
 ## 0.4.3
 - Accelerate idle metadata indexing with four revocable low-priority transfers, event-driven progress and timeout fallback; make mobile data opt-in alongside the default Wi-Fi mode.
 - Publish verified FLAC, ID3v2 and Ogg text fields early, prioritize untouched tracks before remaining artwork/metadata, and never declare unverified embedded lyrics absent.

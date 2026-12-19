@@ -72,6 +72,10 @@ internal data class SourcePickerUi(
 )
 internal class ReplayUiState {
     var tracks by mutableStateOf(emptyList<Track>())
+    var aliases by mutableStateOf(emptyMap<String,String>())
+    var recordingIds by mutableStateOf(emptyMap<String,String>())
+    var variantCounts by mutableStateOf(emptyMap<String,Int>())
+    var quality by mutableStateOf("High quality")
     var personal by mutableStateOf(PersonalView())
     var songSort by mutableIntStateOf(0)
     var sources by mutableStateOf(emptyList<Source>())
@@ -99,6 +103,7 @@ internal interface ReplayActions {
     fun saveSources()
     fun closeSources()
     fun sync()
+    fun quality()
     fun settings()
     fun diagnostics()
     fun updates()
@@ -251,6 +256,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                             GlyphButton("more","More options"){menu=true}
                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                                 DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
+                                DropdownMenuItem(text={Text("Quality: "+state.quality)},onClick={menu=false;actions.quality()})
                                 DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
                                 DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})
                                 DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
@@ -451,7 +457,7 @@ private fun CollectionGrid(groups:List<MusicGroup>,revision:Int,onOpen:(BrowseSe
 @Composable
 private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sort:Int,onSort:(Int)->Unit,state:ReplayUiState,actions:ReplayActions,topics:List<MusicGroup> = emptyList(),onTopic:(BrowseSelection)->Unit={},kind:String?=null,selection:String?=null){
     var sortMenu by remember{mutableStateOf(false)}
-    val activeId by remember{derivedStateOf{state.now.id}}
+    val activeId by remember{derivedStateOf{state.aliases[state.now.id]?:state.now.id}}
     Column(Modifier.fillMaxSize()){
         OutlinedTextField(value=query,onValueChange=onQuery,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp),singleLine=true,shape=RoundedCornerShape(20.dp),placeholder={Text("Search this collection")},leadingIcon={Glyph("search",MaterialTheme.colorScheme.onSurfaceVariant)},trailingIcon={if(query.isNotEmpty())GlyphButton("close","Clear search"){onQuery("")}})
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -472,8 +478,8 @@ private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sor
                 item {LazyRow(contentPadding=PaddingValues(horizontal=16.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){items(topics,key={it.selection.value}){g->GroupTile(g,state.artRevision,Modifier.width(112.dp)){onTopic(g.selection)}}}}
                 item {SectionHeading("All tracks")}
             }
-            items(rows,key={it.key}){t->
-                TrackRow(t,state.artRevision,activeId==t.key, favorite=t.key in state.personal.favorites,extra=when(kind){"most","recent"->state.personal.stats[t.key]?.let{"${it.count} plays"}.orEmpty();"podcasts"->state.personal.positions[t.key]?.takeIf{it>0}?.let{"Resume at ${clock(it)}"}.orEmpty();else->""},onOptions={actions.trackOptions(t,selection.takeIf{kind=="saved"})}){val index=rows.indexOf(t);if(index>=0)actions.play(rows,index)}
+            items(rows,key={state.recordingIds[it.key]?:it.key}){t->
+                TrackRow(t,state.artRevision,activeId==t.key, favorite=t.key in state.personal.favorites,extra=when(kind){"most","recent"->state.personal.stats[t.key]?.let{"${it.count} plays"}.orEmpty();"podcasts"->state.personal.positions[t.key]?.takeIf{it>0}?.let{"Resume at ${clock(it)}"}.orEmpty();else->state.variantCounts[t.key]?.takeIf{it>1}?.let{"$it quality variants"}.orEmpty()},onOptions={actions.trackOptions(t,selection.takeIf{kind=="saved"})}){val index=rows.indexOf(t);if(index>=0)actions.play(rows,index)}
             }
         }
     }
@@ -505,7 +511,7 @@ private fun FormatBadge(format:String){
 private object CoverBitmaps {
     private val cache=object:LruCache<String,Bitmap>(16*1024*1024){override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount}
     fun load(t:Track,large:Boolean):Bitmap?{
-        val key=t.key+"/"+t.unique+"/"+large
+        val key=ArtCache.generation.toString()+"/"+t.key+"/"+t.unique+"/"+large
         cache.get(key)?.let{return it}
         val file=ArtCache.find(t)?:return null
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}

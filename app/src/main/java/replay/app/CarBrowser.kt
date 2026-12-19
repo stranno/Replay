@@ -134,13 +134,14 @@ internal class CarBrowser(private val context:Context) {
         val groups=if(n.base=="playlists")Library.playlists(account) else null
         val pl=playlist(n.base)
         if(groups==null&&n.base!="all"&&(pl==null||!Library.isSelected(account,pl.first)))return null
-        val count=groups?.size?:Library.browseCount(account,pl)
+        val rows=if(groups==null)RecordingCatalog(Library.tracks(account,playlist=pl),RecordingCatalog.saver()).tracks else emptyList()
+        val count=groups?.size?:rows.size
         val end=minOf(n.end?:count,count)
         if(n.start>=end)return emptyList()
         val ranges=BrowseRanges.children(n.start,end)
         if(ranges.isNotEmpty())return ranges.map{folder("range/${it.start}/${it.end}/${n.base}",rangeTitle(it.start,it.end))}
         return if(groups!=null)groups.subList(n.start,end).map{topic(it)}
-        else Library.browse(account,pl,n.start,end-n.start).map{it.item(false)}
+        else rows.subList(n.start,end).map{it.item(false)}
     }
 
     fun getChildren(parent:String,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {

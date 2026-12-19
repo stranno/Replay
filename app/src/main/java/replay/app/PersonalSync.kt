@@ -30,6 +30,7 @@ object PersonalSync {
         Option("session","uiDynamic",false){it is Boolean},
         Option("playback","complete",false){it is Boolean},
         Option("playback","eventWait",true){it is Boolean},
+        Option("playback","qualityMode",0){it is Int&&it in 0..1},
         Option("playback","prefetch",900){it is Int&&it in 0..3600},
         Option("playback","cacheMiB",512){it is Int&&it in 64..8192},
         Option("playback","shuffle",false){it is Boolean},

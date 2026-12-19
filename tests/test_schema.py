@@ -63,6 +63,24 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT account,fileId,uniqueId FROM cache ORDER BY account,fileId').fetchall(),[(1,24,'unverified'),(2,23,'other-account')])
         self.assertEqual(self.db.execute('SELECT checkpoint,cursor,high FROM sources WHERE account=1').fetchone(),(10,7,12))
         self.assertEqual(self.db.execute('SELECT title,artist,album FROM tracks').fetchone(),('100% Test','Artist','Album'))
+    def test_raw_source_tags_and_metadata_reset_isolation(self):
+        for account in (1,2):
+            self.db.execute("INSERT INTO sources(account,chat,name) VALUES(?,2,'Music')",(account,))
+            self.insert(account,2,3)
+            self.db.execute("INSERT INTO cache VALUES(?,?,?,?)",(account,1,'file',1))
+            self.db.execute("INSERT INTO metadata_status VALUES(?,?,?,?,?,?)",(account,2,3,'file','READY',0))
+        sql=re.search(r'INSERT OR REPLACE INTO source_tags SELECT[^"]+',SOURCE).group()
+        self.db.execute(sql,('Original','Author',239,1,2,3,'file'))
+        self.db.execute(sql,('Wrong','Wrong',1,1,2,3,'different'))
+        self.assertEqual(self.db.execute("SELECT title,artist,duration FROM source_tags WHERE account=1").fetchone(),('Original','Author',239))
+        # Same scoped reads/updates as Library.clearMetadata; no file / source row is removed.
+        self.db.execute("UPDATE tracks SET title=(SELECT title FROM source_tags WHERE account=1),artist=(SELECT artist FROM source_tags WHERE account=1),duration=(SELECT duration FROM source_tags WHERE account=1),album='',genre='' WHERE account=1 AND chat=2 AND message=3 AND uniqueId='file'")
+        self.db.execute("DELETE FROM metadata_status WHERE account=?",(1,))
+        self.assertEqual(self.db.execute("SELECT title,artist,duration,album FROM tracks WHERE account=1").fetchone(),('Original','Author',239,''))
+        self.assertEqual(self.db.execute("SELECT album FROM tracks WHERE account=2").fetchone(),('Album',))
+        self.assertEqual(self.db.execute("SELECT account FROM metadata_status").fetchall(),[(2,)])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM cache").fetchone()[0],2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM sources").fetchone()[0],2)
     def test_metadata_index_scoped_and_invalidated_by_identity(self):
         self.db.execute("INSERT INTO sources(account,chat,name) VALUES(1,2,'Music'),(2,2,'Other')")
         self.insert(1,2,11); self.insert(1,4,12); self.insert(2,2,13)

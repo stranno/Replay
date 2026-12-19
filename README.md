@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.4.3.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.4.4.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -37,6 +37,22 @@ transfer slots. Tags from verified blocks/frames appear before larger covers and
 metadata, which can finish in a second pass. Unsupported or oversized files stay deferred
 until completed-file inspection during ordinary playback. No full audio download is started
 for indexing unless the entire file fits the bounded prefix request.
+
+**More → Quality** selects High quality (lossless first, then estimated average bitrate)
+or Data saver (a lower-bitrate MP3 where available, otherwise the smallest estimated bitrate).
+Replay groups matching title, artist, album and near-identical duration within each selected
+chat/topic; when album is missing, the filename stem must also match. Versions with different
+titles or albums and unidentifiable tracks remain separate. Existing playback queues are
+unchanged; select a track again to apply the setting. The physical files are not changed.
+The choice is synchronized with account settings when enabled. Personal favorites, playlists
+and statistics are projected across variants, while individual historical file references remain intact.
+
+**DBG → Clear metadata cache** resets enriched tags and artwork while keeping audio.
+**Clear audio + metadata cache** also removes verified tracked audio files. Both reset diagnostics,
+stop playback, preserve account data and pause background enrichment. Older entries without
+stored source tags temporarily fall back to their filename. Resume metadata indexing from
+Sync to measure the benchmark wall time and completion rate. Audio-only cleanup remains available.
+
 
 The Sync menu shows live progress, transfer statistics and a resume/retry option. Audio
 cache maintenance is triggered by accumulated observed downloaded bytes or the end of the
@@ -178,4 +194,4 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 - When playback is more mature, profile redundant GetFile queries on frequent TDLib file updates. Coalesce progress notifications or use observed file state safely, preserve the bounded fallback and compare CPU/battery and starvation metrics on mobile and Wi-Fi.
 - Investigate persistent unverified audio cache rows without removing unverified files by hand. Consider DBG wait offsets, available prefixes and startup bytes, and per-track attribution of seek and startup events.
 - Replay Watch: lightweight Wear OS companion controls for the phone session, optional tile and ongoing activity/icon; locally projected playback position and event-based synchronization. A standalone Telegram client on the watch is deferred.
-- Replay Enricher: optionally store a high-quality MP3 derivative of lossless sources, represent both as one logical track, select Original / Data saver (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. A separate Rust TDL manager GUI may eventually integrate with Enricher.
+- Replay Enricher: optionally store a high-quality MP3 derivative of lossless sources, supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. A separate Rust TDL manager GUI may eventually integrate with Enricher.

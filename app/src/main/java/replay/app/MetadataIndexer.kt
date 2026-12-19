@@ -36,13 +36,15 @@ internal object MetadataIndexer {
     private val deferred=AtomicLong()
     private val partial=AtomicLong()
     private val retries=AtomicLong()
+    private val benchmarkStart=AtomicLong()
+    private val benchmarkIdle=AtomicLong()
     @Volatile private var foreground=false
     @Volatile private var held=false
     @Volatile private var status="idle"
     @Volatile private var progress="—"
     @Volatile private var runningCount=0
     @Volatile private var nextDispatchAt=0L
-    private var lastCount=0L
+    @Volatile private var lastCount=0L
     private var lastRefresh=0L
     private var lastTrim=0L
     fun init(){coordinator.scheduleWithFixedDelay({runCatching{pump()}},100,250,TimeUnit.MILLISECONDS)}
@@ -62,7 +64,18 @@ internal object MetadataIndexer {
         }
     }
     fun rangeRequested(){requests.incrementAndGet()}
-    fun resetDiagnostics(){for(c in listOf(requests,eventWakes,fallbackQueries,observedBytes,completed,partial,deferred,retries))c.set(0)}
+    fun resetDiagnostics(){
+        for(c in listOf(requests,eventWakes,fallbackQueries,observedBytes,completed,partial,deferred,retries,benchmarkStart,benchmarkIdle))c.set(0)
+        progress="—";lastCount=0
+    }
+    fun benchmarkDebug():String{
+        val start=benchmarkStart.get()
+        if(start==0L)return "Metadata benchmark: waiting for first dispatch"
+        val idle=benchmarkIdle.get()
+        val elapsed=((if(idle>0)idle else SystemClock.elapsedRealtime())-start).coerceAtLeast(1L)
+        val rate=completed.get()*60000.0/elapsed
+        return "Metadata benchmark: ${elapsed/1000}s wall | ${String.format(java.util.Locale.US,"%.1f",rate)} completed/min | "+(if(idle>0)"last idle (may have retries)" else "running / waiting")
+    }
     fun debug()="$status | $progress | active $runningCount/${MetadataPolicy.SLOTS} | "+(if(mobileAllowed())"Wi-Fi + mobile" else "Wi-Fi only")
     fun transferDebug()="Metadata transfers: requests ${requests.get()} | event wakes ${eventWakes.get()} | fallback queries ${fallbackQueries.get()} | observed ${String.format(java.util.Locale.US,"%.2f",observedBytes.get()/1048576.0)} MiB | completed ${completed.get()} / text-first ${partial.get()} / deferred ${deferred.get()} / retries ${retries.get()}"
     private fun networkAllowed()=MetadataPolicy.networkAllowed(Telegram.isWifi(),Telegram.isMobile(),mobileAllowed())
@@ -115,10 +128,12 @@ internal object MetadataIndexer {
                 notifyLibrary(now,true)
                 if(growth>0&&now-lastTrim>=20000L){startMaintenance(a);return}
                 status="idle / no eligible tracks"
+                if(benchmarkStart.get()>0)benchmarkIdle.compareAndSet(0,now)
             }
             return
         }
         status="scanning"
+        benchmarkStart.compareAndSet(0,now);benchmarkIdle.set(0)
         for(candidate in candidates){
             val t=candidate.track
             val accepted=synchronized(monitor){

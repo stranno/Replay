@@ -337,16 +337,12 @@ object Downloads {
     }
     // Run only on the service worker after its pending prefetch task, with new requests gated.
     // Wait for Media3 and metadata readers to release local files before deleting through TDLib.
-    fun clearTracked(account:Long):ClearReport {
+    fun awaitCacheReaders(account:Long){
         check(isClearing)
-        fun checkAccount(){
-            if(account==0L||account!=Telegram.accountId||!Telegram.isReady())throw IOException("Telegram account unavailable")
-            if(Thread.currentThread().isInterrupted)throw IOException("Cache cleanup interrupted")
-        }
-        checkAccount()
+        check(account!=0L&&account==Telegram.accountId&&Telegram.isReady())
         val deadline=System.nanoTime()+15_000_000_000L
         while(!synchronized(lock){pins.isEmpty()}){
-            checkAccount()
+            check(account==Telegram.accountId&&Telegram.isReady()){"Telegram account unavailable"}
             if(System.nanoTime()>=deadline)throw IOException("Audio readers are still active; try again")
             Thread.sleep(50)
         }
@@ -354,6 +350,16 @@ object Downloads {
         val barrier=synchronized(tagged){metadataWatches.clear();metadataWorker.submit(Runnable {})}
         barrier.get(15,TimeUnit.SECONDS)
         protect(emptySet())
+        synchronized(tagged){tagged.clear()}
+    }
+    fun clearTracked(account:Long):ClearReport {
+        check(isClearing)
+        fun checkAccount(){
+            if(account==0L||account!=Telegram.accountId||!Telegram.isReady())throw IOException("Telegram account unavailable")
+            if(Thread.currentThread().isInterrupted)throw IOException("Cache cleanup interrupted")
+        }
+        checkAccount()
+        awaitCacheReaders(account)
         var cleared=0;var alreadyCold=0;var failed=0;var freed=0L;var unknown=0
         val reasons=linkedMapOf<String,Int>()
         val handled=hashSetOf<Int>()
@@ -521,11 +527,15 @@ class AudioSource : BaseDataSource(true) {
 }
 @UnstableApi
 class PlaybackService:MediaLibraryService(){
+    data class CacheReset(val audio:Downloads.ClearReport?,val metadata:Int?,val artCleared:Boolean){
+        fun summary()=listOfNotNull(audio?.let{"Audio: "+it.summary()},metadata?.let{"Metadata: $it tracks reset; artwork "+(if(artCleared)"cleared" else "not fully cleared")}).joinToString("\n")
+        val incomplete get()=(audio?.let{it.failed>0||it.unknown>0}?:false)||!artCleared
+    }
     companion object {
         // Activity and MediaLibraryService share the main thread and application process.
         @Volatile private var active:PlaybackService?=null
-        fun clearAudioCache(done:(Result<Downloads.ClearReport>)->Unit):Boolean =
-            active?.startCacheClear(done)?:false
+        fun clearCaches(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean =
+            active?.startCacheClear(audio,metadata,done)?:false
         fun applyPersonalSettings(account:Long,selected:Set<Long>){active?.let{s->s.handler.post{
             if(!s.destroyed&&Telegram.accountId==account){
                 val p=Library.prefs();s.player.shuffleModeEnabled=p.getBoolean("shuffle",false);s.player.repeatMode=p.getInt("repeat",0).coerceIn(0,2)
@@ -619,7 +629,7 @@ class PlaybackService:MediaLibraryService(){
         active=this
         handler.post(tick)
     }
-    private fun startCacheClear(done:(Result<Downloads.ClearReport>)->Unit):Boolean {
+    private fun startCacheClear(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean {
         val account=Telegram.accountId
         if(account==0L||!Telegram.isReady()||!Downloads.beginClear())return false
         // Stop playback and discard the active queue so no background request repopulates it.
@@ -632,12 +642,21 @@ class PlaybackService:MediaLibraryService(){
             worker.execute{
                 val result=runCatching{
                     MetadataIndexer.waitForIdle()
-                    val report=Downloads.clearTracked(account)
+                    val report=if(audio)Downloads.clearTracked(account) else {
+                        Downloads.awaitCacheReaders(account)
+                        Downloads.suspendPrefetch(null){Downloads.isClearing&&account==Telegram.accountId}
+                        Downloads.retireDemand(null){Downloads.isClearing&&account==Telegram.accountId}
+                        null
+                    }
+                    val count=if(metadata)Library.clearMetadata(account) else null
+                    val art=if(metadata)ArtCache.clear(account) else true
                     Diagnostics.reset()
-                    if(report.failed==0&&report.unknown==0)Diagnostics.cache(0L,0)
-                    Diagnostics.event("Audio cache cleanup: "+report.summary())
-                    report.reasons.forEach{(reason,count)->Diagnostics.event("Audio cache cleanup: $count × $reason")}
-                    report
+                    if(report!=null&&report.failed==0&&report.unknown==0)Diagnostics.cache(0L,0)
+                    val reset=CacheReset(report,count,art)
+                    Diagnostics.event("Cache cleanup: "+reset.summary().replace('\n',';'))
+                    report?.reasons?.forEach{(reason,count)->Diagnostics.event("Audio cache cleanup: $count × $reason")}
+                    if(metadata)Indexer.changed()
+                    reset
                 }
                 workerSpec=null;plannedTracks=emptyList();ids.clear();completed.clear();lastTrimAt=0
                 Downloads.endClear()

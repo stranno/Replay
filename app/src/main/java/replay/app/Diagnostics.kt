@@ -48,6 +48,7 @@ object Diagnostics {
     private var openMs:Long?=null;private var cacheKind="—";private var lastReady:Long?=null;private var lastOutput:Long?=null;private var lastSeek:Long?=null
     private var lastCpuAt=0L;private var lastCpu=0L
     private var originalName="—";private var originalFormat="—";private var sourceKey=""
+    private var sourceDetail="—"
     private var resolvedCache="—";private var initialCache="—";private var initialFirst:Long?=null;private var openingCount=0
     private var diskReads=0L;private var diskBytes=0L;private var diskSeeks=0L
     private var indexSummary="—"
@@ -59,13 +60,13 @@ object Diagnostics {
     fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
     fun reset(){synchronized(lock){resetLocked()};Lyrics.resetDiagnostics();MetadataIndexer.resetDiagnostics()}
-    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceDetail="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
     private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
     fun timing(name:String,ms:Long){if(enabled)synchronized(lock){if(enabled){sampleLocked(name,ms);eventLocked("$name: $ms ms")}}}
-    fun track(key:String){if(enabled)synchronized(lock){if(!enabled)return;trackStart=now();seekStart=0;bufferStart=0;hadOutput=false;decoder="—";format="—";lastReady=null;lastOutput=null;lastSeek=null;if(sourceKey!=key){sourceKey=key;originalName="—";originalFormat="—";initialCache="—";initialFirst=null;openingCount=0};eventLocked("Media item transition")}}
-    fun sourceBegin(t:Track){if(enabled)synchronized(lock){if(enabled){if(sourceKey!=t.key){sourceKey=t.key;initialCache="—";initialFirst=null;openingCount=0};originalName=t.name.substringAfterLast('/').substringAfterLast('\\');originalFormat=t.formatLabel;resolvedCache="—";requestMs=null;resolveMs=null;openMs=null;firstByte=null;cacheKind="—"}}}
+    fun track(key:String){if(enabled)synchronized(lock){if(!enabled)return;trackStart=now();seekStart=0;bufferStart=0;hadOutput=false;decoder="—";format="—";lastReady=null;lastOutput=null;lastSeek=null;if(sourceKey!=key){sourceKey=key;originalName="—";originalFormat="—";sourceDetail="—";initialCache="—";initialFirst=null;openingCount=0};eventLocked("Media item transition")}}
+    fun sourceBegin(t:Track){if(enabled)synchronized(lock){if(enabled){if(sourceKey!=t.key){sourceKey=t.key;initialCache="—";initialFirst=null;openingCount=0};originalName=t.name.substringAfterLast('/').substringAfterLast('\\');originalFormat=t.formatLabel;sourceDetail=mib(t.size)+" / "+(if(t.duration>0&&t.size>0)"~${(t.size*8.0/t.duration/1000).toInt()} kbps (file average)" else "bitrate unknown");resolvedCache="—";requestMs=null;resolveMs=null;openMs=null;firstByte=null;cacheKind="—"}}}
     fun search(ms:Long,count:Int){if(enabled)synchronized(lock){if(enabled){searchMs=ms;searchCount=count;sampleLocked("Library query",ms)}}}
     fun cacheAtResolve(f:TdApi.File){if(enabled)synchronized(lock){if(enabled)resolvedCache=when{f.local.isDownloadingCompleted->"complete";f.local.downloadedSize>0->"partial";else->"cold"}}}
     fun resolved(ms:Long){if(enabled)synchronized(lock){if(enabled){resolveMs=ms;sampleLocked("Resolve",ms);eventLocked("File resolved: $ms ms")}}}
@@ -97,6 +98,8 @@ object Diagnostics {
         }
         eventLocked("Adaptive prefetch transfer: $action")
     }}
+    @Volatile private var recordingSummary="—"
+    fun recordings(summary:String){recordingSummary=summary}
     fun cache(bytes:Long,count:Int){if(enabled)synchronized(lock){if(enabled){cacheBytes=bytes;cacheCount=count}}}
     fun network(state:String){if(enabled)synchronized(lock){if(enabled&&network!=state){network=state;eventLocked("TDLib connection: $state")}}}
     fun attach(player:ExoPlayer){
@@ -123,8 +126,9 @@ object Diagnostics {
             val f=files[currentId];val next=planned-plannedCurrent;val ready=next.count{files[it]?.complete==true}
             buildString{
                 appendLine("REPLAY ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | DBG")
+                appendLine("Quality: ${RecordingCatalog.label()} | $recordingSummary")
                 appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")
-                appendLine("File: $originalName [$originalFormat]\nFormat: $format\nDecoder: $decoder")
+                appendLine("File: $originalName [$originalFormat] | $sourceDetail\nFormat: $format\nDecoder: $decoder")
                 appendLine("Resolve: ${ms(resolveMs)} | TDLib download call: ${ms(requestMs)}")
                 appendLine("Source open/request total: ${ms(openMs)}")
                 appendLine("Initial open → first byte: ${ms(initialFirst)} | initial cache: $initialCache")
@@ -150,6 +154,7 @@ object Diagnostics {
                 appendLine("Last index: $indexSummary")
                 appendLine("Metadata index: ${MetadataIndexer.debug()}")
                 appendLine(MetadataIndexer.transferDebug())
+                appendLine(MetadataIndexer.benchmarkDebug())
                 appendLine(Lyrics.debug())
                 appendLine("Personal lyric cache: ${LyricsCloud.debug()}")
                 appendLine("Account sync: ${if(PersonalSync.enabled())PersonalSync.status else "disabled"}")
@@ -165,27 +170,25 @@ object Diagnostics {
         }
     }
     fun menu(activity:Activity,player:()->Player?){
-        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics","Clear audio cache + reset statistics","Test platform media browser")){_,i->
-            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{reset();menu(activity,player)};5->confirmCacheClear(activity);6->{if(!enabled)toggle(activity,true);BrowserProbe.run(activity)}}
+        AlertDialog.Builder(activity).setTitle("Diagnostics / DBG").setItems(arrayOf(if(enabled)"Disable DBG" else "Enable DBG","Live diagnostics","Copy report + events","Share report + events","Reset statistics","Clear audio cache + reset statistics","Test platform media browser","Clear metadata cache + reset statistics","Clear audio + metadata cache + reset statistics")){_,i->
+            when(i){0->{toggle(activity,!enabled);menu(activity,player)};1->{if(!enabled)toggle(activity,true);show(activity,player)};2->{val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;clipboard.setPrimaryClip(ClipData.newPlainText("Replay DBG",snapshot(player(),true)))};3->{val send=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,snapshot(player(),true));activity.startActivity(Intent.createChooser(send,"Replay diagnostics"))};4->{reset();menu(activity,player)};5->confirmCacheClear(activity,true,false);6->{if(!enabled)toggle(activity,true);BrowserProbe.run(activity)};7->confirmCacheClear(activity,false,true);8->confirmCacheClear(activity,true,true)}
         }.setNegativeButton("Close",null).show()
     }
-    private fun confirmCacheClear(activity:Activity){
-        AlertDialog.Builder(activity).setTitle("Clear audio cache?")
-            .setMessage("Playback will stop and the current queue will be cleared. Replay will cancel and remove tracked audio downloads through Telegram, then reset DBG. Your session, library, artwork, playlists and settings will be kept. Metadata indexing will pause until you resume it in the Sync menu or restart Replay.")
+    private fun confirmCacheClear(activity:Activity,audio:Boolean,metadata:Boolean){
+        val scope=if(audio&&metadata)"audio + metadata" else if(audio)"audio" else "metadata"
+        AlertDialog.Builder(activity).setTitle("Clear $scope cache?")
+            .setMessage("Playback stops and the queue is cleared. "+(if(audio)"Tracked audio downloads will be removed through Telegram. " else "Audio downloads are kept. ")+(if(metadata)"Extracted tags, covers and metadata progress will be reset to Telegram's original information (or filename for older entries). " else "Artwork and metadata are kept. ")+"Session, selected sources, playlists, favorites, listening history, lyrics and settings are kept. DBG resets and metadata indexing pauses until you resume it in Sync or restart Replay.")
             .setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
-                val progress=AlertDialog.Builder(activity).setTitle("Clearing audio cache")
-                    .setMessage("Stopping downloads and verifying cached audio…").setCancelable(false).create()
+                val progress=AlertDialog.Builder(activity).setTitle("Clearing $scope cache")
+                    .setMessage("Stopping readers and resetting selected caches…").setCancelable(false).create()
                 progress.show()
-                val accepted=PlaybackService.clearAudioCache{result->
+                val accepted=PlaybackService.clearCaches(audio,metadata){result->
                     if(!activity.isDestroyed&&!activity.isFinishing){
                         progress.dismiss()
                         val report=result.getOrNull()
-                        val title=when{report==null->"Cache cleanup incomplete";report.failed>0||report.unknown>0->"Cache cleanup partially complete";else->"Audio cache cleared"}
-                        val message=when{
-                            report==null->"Cleanup stopped: ${result.exceptionOrNull()?.message ?: "Unknown error"}. Some files may remain. Try again."
-                            report.failed>0||report.unknown>0->report.summary()+". DBG reset, but some files could not be verified. Check initial cache before measuring.\n"+report.reasons.entries.joinToString("\n"){(reason,count)->"$count × $reason"}
-                            else->report.summary()+". DBG reset. "+(if(enabled)"Select a song again to measure a cold start." else "Enable DBG before selecting a song.")
-                        }
+                        val title=when{report==null->"Cache cleanup incomplete";report.incomplete->"Cache cleanup partially complete";else->"Cache cleared"}
+                        val message=if(report==null)"Cleanup stopped: ${result.exceptionOrNull()?.message ?: "Unknown error"}. Some data may remain. Try again."
+                            else report.summary()+". DBG reset. "+(if(audio)"Check initial cache before measuring. " else "")+(if(metadata)"Resume metadata indexing from Sync to benchmark. " else "")+report.audio?.reasons.orEmpty().entries.joinToString("\n"){(reason,count)->"$count × $reason"}
                         AlertDialog.Builder(activity).setTitle(title).setMessage(message).setPositiveButton("OK",null).show()
                     }
                 }
