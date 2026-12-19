@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.2.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.3.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -11,7 +11,33 @@ Personal Telegram music library for Android. **Development build: 0.2.0.** Repla
 - Audio messages and recognized audio documents; topic playlists, sorting, queue, shuffle, repeat and seek controls. Appearance supports system, light, dark and AMOLED themes, with optional system dynamic colors on Android 12+.
 - Media3 `MediaLibraryService` with audio focus, media notification, screen-off playback, Bluetooth controls and standard Android media-session integration. Native Wear OS control is intended; Android Auto media browsing is experimental.
 - Progressive playback from TDLib's downloaded prefix, or optional wait-until-complete mode. Adaptive full-file downloads for subsequent queue items, prefetch target in minutes (default 15), audio cache target in MiB (default 512). Playback gets exclusive access to Replay’s speculative download budget during startup, seek and buffering; after playback advances and the buffer reaches 15 s, the next track downloads one at a time. Prefetch suspends below 7.5 s, and resumes at 15 s (or when buffered to the end of a shorter track). A 0-minute target disables speculative downloads. TDLib owns the sole audio copy. Cache trimming uses TDLib APIs and protects active reads and the current prefetch plan.
-- Opportunistic embedded title/artist/album/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
+- Favorites, saved playlists (add, remove, reorder, rename, delete), recent and most-played collections, listening history and per-track play counts. Podcast classification defaults to tracks of at least 20 minutes and can be overridden per track. Resume positions are local-first.
+- Opportunistic embedded title/artist/album/genre/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
+
+## Account sync (optional)
+
+In **More → Account sync**, enable on each device using the same Telegram account.
+Replay stores one versioned JSON document per installation in Saved Messages, using the
+caption `ReplayPersonalV1 <device UUID>`. It is **not end-to-end encrypted**. It contains selected
+source IDs and names, preferences (appearance, playback, cache, sort, updates and diagnostics),
+favorites, named playlists, podcast overrides and positions, and individual playback events.
+Telegram credentials, TDLib session/database keys, login information, audio files, local paths
+and cached file IDs are never included. The sync opt-in itself remains device-local.
+
+Sync on connection/foreground, backgrounding and periodically during playback; use Sync now
+for manual refresh. Each record merges by modification timestamp with a deterministic device
+tie-break, so independent changes merge and a playback event is never counted twice. Concurrent
+edits to the same playlist or selected source set use the latest complete record. No unrelated
+Saved Messages are scanned or modified. A snapshot is limited to 16 MiB / 150,000 records;
+if the limit is reached, sync reports a failure rather than deleting local history. Disabling sync
+does not delete previously uploaded documents. Delete them manually in Saved Messages if desired.
+
+A play counts after 10 seconds of actual playback, or half the duration for very short tracks
+(minimum one second); seeking or buffering alone does not count. Time is sampled from the media
+service and is approximate. Repeat sessions have distinct event IDs. A long track defaults to
+podcast mode; per-track classification and resume reset are available via the track menu. The
+library uses stable account/chat/message IDs, so duplicate uploads remain separate tracks.
+History is kept even after a source is removed, but unavailable items cannot be played.
 
 ## Build
 
@@ -51,11 +77,19 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 - Test songs, albums, artists, topics, search, all four sort modes and the compact/full player, especially portrait/landscape, 96 kHz FLAC and long podcasts. Verify seeking commits once on release and artwork gestures skip tracks. Open the queue, jump, move and remove tracks, and observe notification/Watch/Auto playback.
 - Switch between all appearance modes (including dynamic colors on Android 12+). Verify cached covers and missing-art placeholders; no cover view should trigger an audio download. Use DBG and compare cold startup, CPU/PSS and streaming behavior with 0.1.7.
 
+## Replay 0.3.0 device checks
+
+- Upgrade in place from 0.2.0 plus build fix. Verify indexed songs, selected sources and audio cache remain intact.
+- Favorite/unfavorite a song, create a playlist, add tracks, reorder, remove and rename it. Open Genres after caching tagged audio. Verify changes survive restarting.
+- Play a song for more than 10 seconds, pause/resume, seek, skip and repeat; check history, most played and listened time. Play through Android Auto or watch controls and verify history. Test the classification override and a long podcast resume after relaunch.
+- Enable Account sync on one device; wait for its Saved Messages document. Enable on a second device using the same account. Verify settings, sources, favorites, playlists, history and positions restore. Make independent changes on both devices, sync again, verify counts do not double and unrelated Saved Messages remain untouched. Disable sync and verify local functionality persists.
+- Test an offline launch and reconnect, and confirm the existing updater/signature and cold streaming diagnostics still work.
+
 ## Known limitations / roadmap
 
 - The initial 0.1.0 build was tested by the project owner. The 0.1.1 update and diagnostics changes require CI and real-device validation.
 - The initial index scans message headers/history in selected chats, including non-audio headers, so it recognizes audio documents as well as native Telegram audio. Filtered searches and FTS/paging optimization are future work. Forum grouping uses the actual message topic field when available; verify on device. Old edits/deletions that TDLib does not deliver as updates are not guaranteed to be reconciled; full audit is future work.
-- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album because album-artist and genre tags are not indexed. Complete lyrics (SYLT/LRC), richer tag reader, MusicBrainz, LRCLIB, favorites, podcast classification, offline pins, history synchronization, persistent queue restoration, detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are not yet implemented.
+- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. Full lyrics (embedded-first: do not contact providers if embedded lyrics exist; LRC/eLRC/TTML; separate 15-minute lyrics prefetch and cache), MusicBrainz, offline pins, persistent active queue restoration, seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
 - Cache/prefetch behavior needs real-device stress testing, especially concurrent downloads, sparse TDLib files, reconnection, and the final storage limit. No second Media3 disk cache is used. Download priority and cache target are heuristics rather than guarantees.
 - Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. The service now restores an existing login and browses the local index; initial login and full index sync still use the phone. Large collections are grouped into ranges, browse artwork is omitted, and car-specific queue expansion and voice search require further work. No wearable-specific UI, yet.
 

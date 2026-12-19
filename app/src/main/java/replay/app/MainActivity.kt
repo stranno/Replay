@@ -46,8 +46,9 @@ class MainActivity:ComponentActivity(){
     private var refreshScheduled=false
     private val refreshRows=Runnable{refreshScheduled=false;if(!isDestroyed&&foreground&&screen=="library")loadRows()}
     private val indexListener:()->Unit={runOnUiThread{if(!isDestroyed){if(!refreshScheduled){refreshScheduled=true;handler.postDelayed(refreshRows,350)}}}}
+    private val personalListener:()->Unit={runOnUiThread{if(!isDestroyed&&readyAccount!=0L)ui.personal=PersonalStore.current(readyAccount)}}
     private val gapListener:(Long)->Unit={chat->if(!isDestroyed)runCatching{worker.execute{if(Library.isSelected(Telegram.accountId,chat))runOnUiThread{if(!isDestroyed){pendingSync=true;handler.removeCallbacks(retrySync);handler.postDelayed(retrySync,1000)}}}};Unit}
-    private val listener:()->Unit={runOnUiThread{if(!isDestroyed){val oldAccount=readyAccount;auth();val ready=Telegram.isConnected();if(ready&&!connected&&oldAccount==readyAccount&&readyAccount!=0L){pendingSync=true;if(foreground)sync()};connected=ready}}}
+    private val listener:()->Unit={runOnUiThread{if(!isDestroyed){val oldAccount=readyAccount;auth();val ready=Telegram.isConnected();if(ready&&!connected&&oldAccount==readyAccount&&readyAccount!=0L){pendingSync=true;if(foreground)sync();PersonalSync.request()};connected=ready}}}
     private fun dp(v:Int)=(v*resources.displayMetrics.density+0.5f).toInt()
     private fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(dp(8),dp(6),dp(8),dp(6))}
     private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setOnClickListener{action()}}
@@ -55,8 +56,8 @@ class MainActivity:ComponentActivity(){
     override fun onCreate(state:Bundle?){super.onCreate(state);root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),dp(8),dp(10),dp(8))};setContentView(root)
         header=line();root.addView(header);header.addView(text("Replay",28f).apply{setTextColor(Color.rgb(64,219,129));setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,1f));header.addView(button("DBG"){Diagnostics.menu(this){controller}});header.addView(button("Updates"){updater.menu()})
         status=text("",12f);root.addView(status);body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
-        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false)
-        Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener)
+        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
+        Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener);PersonalStore.observe(personalListener)
         val f=MediaController.Builder(this,SessionToken(this,ComponentName(this,PlaybackService::class.java))).buildAsync();future=f
         f.addListener({if(!isDestroyed)runCatching{controller=f.get();controller?.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){refreshNow();if(queueVisible&&events.contains(Player.EVENT_TIMELINE_CHANGED))refreshQueue()}});refreshNow()}},mainExecutor)
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
@@ -100,9 +101,9 @@ class MainActivity:ComponentActivity(){
     private fun start(id:Int,hash:String){try{prefs.edit().putInt("apiId",id).putString("apiHash",hash).apply();Telegram.start(this,id,hash);auth()}catch(e:Throwable){reportStatus(e.message);credentials()}}
     private fun credentials(){screen="auth";body.removeAllViews();body.addView(text("Telegram API credentials (my.telegram.org). Stored privately on this device."));val id=EditText(this).apply{hint="API ID";inputType=2};val hash=EditText(this).apply{hint="API hash"};body.addView(id);body.addView(hash);body.addView(button("Connect"){val n=id.text.toString().toIntOrNull();if(n!=null)start(n,hash.text.toString().trim())})}
     private fun prompt(label:String,secret:Boolean=false,action:(String)->Unit){val e=EditText(this).apply{if(secret)inputType=129};AlertDialog.Builder(this).setTitle(label).setView(e).setPositiveButton("Continue"){_,_->action(e.text.toString().trim())}.setNegativeButton("Cancel",null).show()}
-    private fun resetLibraryUi(){pickerGeneration++;loadGeneration++;ui.picker=null;ui.tracks=emptyList();ui.sources=emptyList();ui.loaded=false;ui.queue=emptyList();ui.now=NowUi();queueVisible=false;tracksByKey=emptyMap()}
+    private fun resetLibraryUi(){pickerGeneration++;loadGeneration++;ui.picker=null;ui.tracks=emptyList();ui.sources=emptyList();ui.personal=PersonalView();ui.loaded=false;ui.queue=emptyList();ui.now=NowUi();queueVisible=false;tracksByKey=emptyMap()}
     private fun auth(){val s=Telegram.auth
-        if(s is TdApi.AuthorizationStateReady){if(Telegram.accountId==0L){reportStatus("Connecting account…");return};if(readyAccount!=Telegram.accountId){resetLibraryUi();readyAccount=Telegram.accountId;library();sync()};return}
+        if(s is TdApi.AuthorizationStateReady){if(Telegram.accountId==0L){reportStatus("Connecting account…");return};if(readyAccount!=Telegram.accountId){resetLibraryUi();readyAccount=Telegram.accountId;library();sync();PersonalSync.request(true)};return}
         if(readyAccount!=0L)resetLibraryUi()
         readyAccount=0;screen="auth";root.setPadding(dp(10),dp(8),dp(10),dp(8));window.statusBarColor=0xff121212.toInt();window.navigationBarColor=0xff121212.toInt();androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply{isAppearanceLightStatusBars=false;isAppearanceLightNavigationBars=false};header.visibility=View.VISIBLE;status.visibility=View.VISIBLE;body.removeAllViews();reportStatus(Telegram.authError?:"Connect to Telegram")
         when(s){
@@ -147,10 +148,21 @@ class MainActivity:ComponentActivity(){
                 val sources=Library.sources(account)
                 val selected=sources.mapTo(hashSetOf()){it.chat}
                 val result=Library.tracks(account).filter{it.chat in selected}
+                PersonalStore.ensure(account)
                 if(queryAt!=0L)Diagnostics.search(Diagnostics.now()-queryAt,result.size)
                 runOnUiThread{
                     if(!isDestroyed&&generation==loadGeneration&&screen=="library"&&account==readyAccount){
-                        ui.sources=sources;ui.tracks=result;tracksByKey=result.associateBy{it.key};ui.loaded=true;ui.artRevision++
+                        val selectionChanged=ui.sources.map{it.chat}.toSet()!=selected
+                        ui.sources=sources;ui.tracks=result;ui.personal=PersonalStore.current(account);tracksByKey=result.associateBy{it.key};ui.loaded=true;ui.artRevision++
+                        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
+                        val dbg=getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false)
+                        if(dbg!=Diagnostics.enabled)Diagnostics.toggle(this,dbg)
+                        if(selectionChanged){
+                            controller?.let{p->if(p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)&&p.isCommandAvailable(Player.COMMAND_GET_TIMELINE)){
+                                for(i in p.mediaItemCount-1 downTo 0){val parts=p.getMediaItemAt(i).mediaId.split('/');if(parts.getOrNull(0)?.toLongOrNull()==account&&parts.getOrNull(1)?.toLongOrNull()?.let{it !in selected}==true)p.removeMediaItem(i)}
+                            }}
+                            if(sources.isNotEmpty())sync()
+                        }
                         refreshNow();if(queueVisible)refreshQueue()
                         if(!Indexer.busy)reportStatus(if(Indexer.lastStatus.startsWith("Index paused"))Indexer.lastStatus else "${result.size} tracks")
                     }
@@ -166,7 +178,9 @@ class MainActivity:ComponentActivity(){
         // Preserve the existing bounded Binder calls and prepare immediately.
         val start=(index-50).coerceAtLeast(0);val end=(index+50).coerceAtMost(snapshot.size)
         if(p.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))p.shuffleModeEnabled=shuffle
-        p.setMediaItems(snapshot.subList(start,end).map{it.item()},index-start,0L);p.prepare();p.play()
+        val chosen=snapshot[index]
+        val pos=if(ui.personal.podcast(chosen))ui.personal.positions[chosen.key]?.takeIf{it>=5000L&&(chosen.duration<=0||it<chosen.duration*1000L-5000L)}?:0L else 0L
+        p.setMediaItems(snapshot.subList(start,end).map{it.item()},index-start,pos);p.prepare();p.play()
         for(chunk in snapshot.take(start).chunked(100).asReversed())p.addMediaItems(0,chunk.map{it.item()})
         for(chunk in snapshot.drop(end).chunked(100))p.addMediaItems(chunk.map{it.item()})
         refreshNow()
@@ -204,10 +218,10 @@ class MainActivity:ComponentActivity(){
         val a=readyAccount;val generation=++pickerGeneration;val selected=current.selected.toMap()
         if(a==0L)return
         ui.picker=current.copy(saving=true,error="")
-        worker.execute{
+        PersonalStore.worker.execute{
             try{
                 if(a!=Telegram.accountId)throw IllegalStateException("Telegram account changed")
-                Library.select(a,selected)
+                Library.select(a,selected);PersonalSync.sourceRecord(a,selected)
                 runOnUiThread{
                     if(!isDestroyed&&generation==pickerGeneration&&a==readyAccount){
                         // Drop queued items from a source explicitly removed from Replay.
@@ -248,11 +262,77 @@ class MainActivity:ComponentActivity(){
         override fun settings()=this@MainActivity.settings()
         override fun diagnostics()=Diagnostics.menu(this@MainActivity){controller}
         override fun updates()=updater.menu()
+        override fun personalSync()=personalSyncMenu()
+        override fun trackOptions(track:Track,playlist:String?)=trackMenu(track,playlist)
+        override fun playlistOptions(id:String?)=playlistMenu(id)
+        override fun sortSongs(sort:Int){ui.songSort=sort;Library.prefs().edit().putInt("songSort",sort).apply()}
         override fun theme(mode:String,dynamic:Boolean){ui.theme=mode;ui.dynamic=dynamic;prefs.edit().putString("uiTheme",mode).putBoolean("uiDynamic",dynamic).apply()}
     }
+    private fun personalSyncMenu(){
+        if(readyAccount==0L)return
+        val enabled=PersonalSync.enabled()
+        AlertDialog.Builder(this).setTitle("Account sync")
+            .setMessage("Replay stores a JSON document in your Telegram Saved Messages: configuration, selected sources, favorites, playlists, listening history, counts and podcast positions. It is not end-to-end encrypted. Telegram credentials, session keys and audio files are never included. Enable separately on each device.\n\nStatus: ${if(enabled)PersonalSync.status else "Disabled"}")
+            .setNeutralButton(if(enabled)"Disable" else "Enable"){_,_->PersonalSync.enable(!enabled)}
+            .setPositiveButton(if(enabled)"Sync now" else "Close"){_,_->if(enabled){PersonalSync.request(true);Toast.makeText(this,"Account sync requested",Toast.LENGTH_SHORT).show()}}
+            .setNegativeButton("Cancel",null).show()
+    }
+    private fun createPlaylist(track:Track?=null){
+        val a=readyAccount;if(a==0L)return
+        prompt("Playlist name"){name->if(name.isNotBlank()&&a==readyAccount)PersonalStore.change(a){
+            PersonalStore.playlist(a,java.util.UUID.randomUUID().toString(),name,track?.let{listOf(it.key)}?:emptyList())
+        }}
+    }
+    private fun playlistMenu(id:String?){
+        if(id==null){createPlaylist();return}
+        val a=readyAccount;val list=ui.personal.playlists.firstOrNull{it.id==id}?:return
+        AlertDialog.Builder(this).setTitle(list.name).setItems(arrayOf("Rename","Delete playlist")){_,i->
+            if(i==0)prompt("New playlist name"){name->if(name.isNotBlank())PersonalStore.change(a){
+                val latest=PersonalStore.reload(a).playlists.firstOrNull{it.id==id}?:return@change
+                PersonalStore.playlist(a,id,name,latest.keys)
+            }}
+            else AlertDialog.Builder(this).setTitle("Delete playlist?").setMessage("Audio files and listening history will not be deleted.").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->PersonalStore.change(a){PersonalStore.playlist(a,id,list.name,emptyList(),true)}}.show()
+        }.setNegativeButton("Close",null).show()
+    }
+    private fun addToPlaylist(track:Track){
+        val a=readyAccount;val lists=ui.personal.playlists
+        AlertDialog.Builder(this).setTitle("Add to playlist").setItems((listOf("New playlist…")+lists.map{it.name}).toTypedArray()){_,i->
+            if(i==0)createPlaylist(track)else{
+                val id=lists[i-1].id
+                PersonalStore.change(a){val latest=PersonalStore.reload(a).playlists.firstOrNull{it.id==id}?:return@change;PersonalStore.playlist(a,id,latest.name,latest.keys+track.key)}
+            }
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun trackMenu(track:Track,playlist:String?){
+        val a=readyAccount;if(track.account!=a)return
+        val f=track.key in ui.personal.favorites;val podcast=ui.personal.podcast(track)
+        val choices=mutableListOf(if(f)"Remove from favorites" else "Add to favorites","Add to playlist…",if(podcast)"Treat as music" else "Treat as podcast")
+        if(podcast)choices.add("Reset saved playback position")
+        if(playlist!=null)choices.addAll(listOf("Remove from this playlist","Move up in playlist","Move down in playlist"))
+        AlertDialog.Builder(this).setTitle(track.title).setItems(choices.toTypedArray()){_,i->
+            when(choices[i]){
+                "Add to favorites","Remove from favorites"->PersonalStore.change(a){PersonalStore.favorite(a,track.key,!f)}
+                "Add to playlist…"->addToPlaylist(track)
+                "Treat as music","Treat as podcast"->PersonalStore.change(a){PersonalStore.podcast(a,track.key,!podcast)}
+                "Reset saved playback position"->PersonalStore.change(a){PersonalStore.position(a,track.key,0)}
+                else->if(playlist!=null)PersonalStore.change(a){
+                    val latest=PersonalStore.reload(a).playlists.firstOrNull{it.id==playlist}?:return@change
+                    val keys=latest.keys.toMutableList();val index=keys.indexOf(track.key)
+                    if(index>=0){
+                        when(choices[i]){
+                            "Remove from this playlist"->keys.removeAt(index)
+                            "Move up in playlist"->if(index>0)java.util.Collections.swap(keys,index,index-1)
+                            "Move down in playlist"->if(index<keys.lastIndex)java.util.Collections.swap(keys,index,index+1)
+                        }
+                        PersonalStore.playlist(a,playlist,latest.name,keys)
+                    }
+                }
+            }
+        }.setNegativeButton("Close",null).show()
+    }
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
-    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();if(readyAccount!=0L){loadRows();sync()}}
-    override fun onPause(){foreground=false;handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Telegram.activityPaused();super.onPause()}
+    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
+    override fun onPause(){foreground=false;handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Telegram.activityPaused();PersonalSync.request(true);super.onPause()}
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==718)updater.permissionResult()}
-    override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
+    override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
 }

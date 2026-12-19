@@ -65,6 +65,8 @@ internal data class SourcePickerUi(
 )
 internal class ReplayUiState {
     var tracks by mutableStateOf(emptyList<Track>())
+    var personal by mutableStateOf(PersonalView())
+    var songSort by mutableIntStateOf(0)
     var sources by mutableStateOf(emptyList<Source>())
     var loaded by mutableStateOf(false)
     var status by mutableStateOf("")
@@ -93,6 +95,10 @@ internal interface ReplayActions {
     fun settings()
     fun diagnostics()
     fun updates()
+    fun personalSync()
+    fun trackOptions(track:Track,playlist:String?)
+    fun playlistOptions(id:String?)
+    fun sortSongs(sort:Int)
     fun theme(mode:String,dynamic:Boolean)
 }
 
@@ -137,17 +143,24 @@ internal fun ReplayTheme(state:ReplayUiState,content:@Composable ()->Unit){
 private data class BrowseSelection(val kind:String,val value:String,val title:String)
 private data class MusicGroup(val selection:BrowseSelection,val tracks:List<Track>)
 private fun albumKey(t:Track)=t.artist.trim().lowercase(Locale.ROOT)+"\u0000"+t.album.trim().lowercase(Locale.ROOT)
-private fun matches(t:Track,s:BrowseSelection?)=when(s?.kind){
+private fun genres(t:Track)=t.genre.split(';').map{it.trim()}.filter{it.isNotBlank()}
+private fun matches(t:Track,s:BrowseSelection?,personal:PersonalView=PersonalView())=when(s?.kind){
     "source" -> t.chat.toString()==s.value
     "topic" -> "${t.chat}/${t.topic}"==s.value
     "artist" -> t.artist.trim().lowercase(Locale.ROOT)==s.value
     "album" -> albumKey(t)==s.value
+    "genre" -> genres(t).any{it.lowercase(Locale.ROOT)==s.value}
+    "favorites" -> t.key in personal.favorites
+    "recent","most" -> t.key in personal.stats
+    "podcasts" -> personal.podcast(t)
+    "saved" -> personal.playlists.firstOrNull{it.id==s.value}?.keys?.contains(t.key)==true
     else -> true
 }
 private fun groups(tracks:List<Track>,kind:String,sources:Map<Long,String>):List<MusicGroup> {
     val result=when(kind){
         "album" -> tracks.filter{it.album.isNotBlank()}.groupBy(::albumKey).map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().album),rows)}
         "artist" -> tracks.filter{it.artist.isNotBlank()}.groupBy{it.artist.trim().lowercase(Locale.ROOT)}.map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().artist),rows)}
+        "genre" -> tracks.flatMap{t->genres(t).map{it to t}}.groupBy{it.first.lowercase(Locale.ROOT)}.map{(key,entries)->MusicGroup(BrowseSelection(kind,key,entries.first().first),entries.map{it.second}.distinctBy{it.key})}
         else -> tracks.groupBy{"${it.chat}/${it.topic}"}.map{(key,rows)->
             val first=rows.first()
             val title=if(first.topic==0L)sources[first.chat]?:first.playlist else first.playlist
@@ -170,7 +183,8 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         var sourceParent by remember{mutableStateOf<BrowseSelection?>(null)}
         var query by remember{mutableStateOf("")}
         var collection by remember{mutableStateOf("album")}
-        var sort by remember{mutableIntStateOf(0)}
+        var sort by remember{mutableIntStateOf(state.songSort)}
+        LaunchedEffect(state.songSort){if(detail==null)sort=state.songSort}
         var full by remember{mutableStateOf(false)}
         var queue by remember{mutableStateOf(false)}
         var menu by remember{mutableStateOf(false)}
@@ -184,20 +198,26 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                 else -> {tab="Home";query=""}
             }
         }
-        fun open(s:BrowseSelection){sourceParent=detail?.takeIf{it.kind=="source"&&s.kind=="topic"};detail=s;query="";sort=if(s.kind=="topic")3 else 0}
-        fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=0}
+        fun open(s:BrowseSelection){sourceParent=detail?.takeIf{it.kind=="source"&&s.kind=="topic"};detail=s;query="";sort=if(s.kind=="topic")3 else state.songSort}
+        fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=state.songSort}
         fun showQueue(){queue=true;actions.showQueue(true)}
         BackHandler(enabled=state.picker!=null||queue||full||detail!=null||tab!="Home"){back()}
         val sourceNames=remember(state.sources){state.sources.associate{it.chat to it.name}}
         val tracks=state.tracks
-        val filtered=remember(tracks,detail,query,sort){
+        val personal=state.personal
+        val filtered=remember(tracks,detail,query,sort,personal){
             val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
-            val rows=tracks.filter{t->matches(t,detail)&&words.all{q->listOf(t.title,t.artist,t.album,t.name).any{it.contains(q,ignoreCase=true)}}}
-            when(sort){
+            val rows=tracks.filter{t->matches(t,detail,personal)&&words.all{q->listOf(t.title,t.artist,t.album,t.name,t.genre).any{it.contains(q,ignoreCase=true)}}}
+            when{
+                detail?.kind=="recent" -> rows.sortedByDescending{personal.stats[it.key]?.lastPlayed?:0}
+                detail?.kind=="most" -> rows.sortedWith(compareByDescending<Track>{personal.stats[it.key]?.count?:0}.thenByDescending{personal.stats[it.key]?.lastPlayed?:0})
+                detail?.kind=="saved" -> {val order=personal.playlists.firstOrNull{it.id==detail?.value}?.keys.orEmpty().withIndex().associate{it.value to it.index};rows.sortedBy{order[it.key]?:Int.MAX_VALUE}}
+                else -> when(sort){
                 1 -> rows.sortedWith(compareBy<Track>{it.artist.lowercase(Locale.ROOT)}.thenBy{it.title.lowercase(Locale.ROOT)})
                 2 -> rows.sortedWith(compareBy<Track>{it.album.lowercase(Locale.ROOT)}.thenBy{it.title.lowercase(Locale.ROOT)})
                 3 -> rows.sortedWith(compareBy<Track>{it.chat}.thenBy{it.message})
                 else -> rows
+                }
             }
         }
         Surface(modifier=Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
@@ -209,7 +229,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                         if(detail!=null)GlyphButton("back","Back"){back()}
                         Column(Modifier.weight(1f)){
-                            Text(detail?.title?:if(tab=="Home")"Replay" else tab,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(detail?.let{d->if(d.kind=="saved")state.personal.playlists.firstOrNull{it.id==d.value}?.name?:d.title else d.title}?:if(tab=="Home")"Replay" else tab,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text(if(detail!=null)"${filtered.size} tracks" else "${tracks.size} tracks · ${state.sources.size} sources",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         GlyphButton("sync","Synchronize library",enabled=state.loaded&&state.sources.isNotEmpty()){actions.sync()}
@@ -218,6 +238,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                                 DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
                                 DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
                                 DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
                                 DropdownMenuItem(text={Text("Updates")},onClick={menu=false;actions.updates()})
                             }
@@ -229,24 +250,28 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                     Box(Modifier.weight(1f).fillMaxWidth()){
                         when {
                             !state.loaded -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
-                            state.sources.isEmpty() -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
+                            state.sources.isEmpty()&&tab!="Home"&&detail==null -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
+                            detail?.kind=="history" -> HistoryScreen(state,actions)
                             detail!=null -> {
                                 val topicGroups=remember(tracks,detail,sourceNames){if(detail?.kind=="source")groups(tracks.filter{matches(it,detail)},"topic",sourceNames).filter{it.tracks.first().topic!=0L}else emptyList()}
-                                TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions,topicGroups,{open(it)})
+                                Column(Modifier.fillMaxSize()){
+                                    if(detail?.kind=="saved")TextButton(onClick={actions.playlistOptions(detail?.value)}){Text("Manage playlist")}
+                                    Box(Modifier.weight(1f)){TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions,topicGroups,{open(it)},detail?.kind,detail?.value)}
+                                }
                             }
-                            tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions)
+                            tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it;actions.sortSongs(it)},state,actions)
                             tab=="Sources" -> SourcesScreen(state,onManage={actions.openSources()},onOpen={open(it)})
                             tab=="Collections" -> {
                                 val musicGroups=remember(tracks,collection,sourceNames){groups(tracks,collection,sourceNames)}
                                 Column(Modifier.fillMaxSize()){
-                                    Row(Modifier.padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                        for((id,label) in listOf("album" to "Albums","artist" to "Artists","topic" to "Topics"))FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
+                                    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        items(listOf("album" to "Albums","artist" to "Artists","genre" to "Genres","topic" to "Topics")){(id,label)->FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})}
                                     }
                                     if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Embedded album and artist tags become available as audio is cached. No extra downloads are requested.")
                                     else CollectionGrid(musicGroups,state.artRevision,{open(it)})
                                 }
                             }
-                            else -> HomeScreen(state,sourceNames,{changeTab("Songs")},{changeTab("Sources")},{open(it)})
+                            else -> HomeScreen(state,sourceNames,{changeTab("Songs")},{changeTab("Sources")},{open(it)},actions)
                         }
                     }
                     MiniPlayer(state,actions,onOpen={if(state.now.id.isNotEmpty())full=true},onQueue={showQueue()})
@@ -278,6 +303,29 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
 }
 
 @Composable
+private fun HistoryScreen(state:ReplayUiState,actions:ReplayActions){
+    val p=state.personal
+    val byKey=remember(state.tracks){state.tracks.associateBy{it.key}}
+    val date=remember{java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT)}
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        item {
+            Text("Listening history",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+            Text("${p.history.size} plays · ${clock(p.history.sumOf{it.listenedMs})} listened")
+            Text("A play is counted after 10 seconds of listening (half the duration for very short tracks).",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if(p.history.isEmpty())item{Text("Play some music to start your history.")}
+        items(p.history,key={it.id}){event->
+            val t=byKey[event.track]
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(enabled=t!=null){if(t!=null)actions.play(listOf(t),0)}.padding(12.dp)){
+                Text(t?.title?:event.title.ifBlank{"Unknown track"},fontWeight=FontWeight.SemiBold)
+                Text(t?.artist?:event.artist,style=MaterialTheme.typography.bodyMedium)
+                Text(date.format(java.util.Date(event.started))+" · "+clock(event.listenedMs)+if(t==null)" · Source unavailable" else "",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmptyLibrary(title:String,description:String,button:String?=null,action:()->Unit={}){
     Column(Modifier.fillMaxSize().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
         Surface(shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.primaryContainer){
@@ -291,7 +339,7 @@ private fun EmptyLibrary(title:String,description:String,button:String?=null,act
     }
 }
 @Composable
-private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Unit,onSources:()->Unit,onOpen:(BrowseSelection)->Unit){
+private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Unit,onSources:()->Unit,onOpen:(BrowseSelection)->Unit,actions:ReplayActions){
     val albums=remember(state.tracks,names){groups(state.tracks,"album",names)}
     val topics=remember(state.tracks,names){groups(state.tracks,"topic",names)}
     val counts=remember(state.tracks){state.tracks.groupingBy{it.chat}.eachCount()}
@@ -302,8 +350,31 @@ private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Un
                     Text("Your music",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.onPrimaryContainer)
                     Text("${state.tracks.size} tracks in ${state.sources.size} selected sources",color=MaterialTheme.colorScheme.onPrimaryContainer)
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick=onSongs){Glyph("music",MaterialTheme.colorScheme.onPrimary,Modifier.size(18.dp));Spacer(Modifier.width(8.dp));Text("Browse songs")}
+                    Button(onClick=if(state.sources.isEmpty())({actions.openSources()})else onSongs){Glyph("music",MaterialTheme.colorScheme.onPrimary,Modifier.size(18.dp));Spacer(Modifier.width(8.dp));Text(if(state.sources.isEmpty())"Choose sources" else "Browse songs")}
                 }
+            }
+        }
+        item {SectionHeading("Your library")}
+        item {
+            Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                val p=state.personal
+                for((id,label,count) in listOf(
+                    Triple("favorites","Favorites",p.favorites.size.toString()),
+                    Triple("recent","Recently played",p.stats.size.toString()),
+                    Triple("most","Most played",p.stats.size.toString()),
+                    Triple("podcasts","Podcasts",state.tracks.count{p.podcast(it)}.toString()),
+                    Triple("history","Listening history & stats",p.history.size.toString())
+                )){
+                    Surface(onClick={onOpen(BrowseSelection(id,"",label))},modifier=Modifier.fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceContainer,shape=RoundedCornerShape(14.dp)){
+                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Text(label,Modifier.weight(1f),fontWeight=FontWeight.Medium);Text(count,color=MaterialTheme.colorScheme.onSurfaceVariant);Spacer(Modifier.width(10.dp));Glyph("chevron",MaterialTheme.colorScheme.onSurfaceVariant)}
+                    }
+                }
+            }
+        }
+        item {SectionHeading("Saved playlists","New"){actions.playlistOptions(null)}}
+        items(state.personal.playlists,key={it.id}){list->
+            Surface(onClick={onOpen(BrowseSelection("saved",list.id,list.name))},modifier=Modifier.padding(horizontal=16.dp).fillMaxWidth(),color=MaterialTheme.colorScheme.surfaceContainer,shape=RoundedCornerShape(14.dp)){
+                Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(list.name,fontWeight=FontWeight.SemiBold);Text("${list.keys.size} tracks",style=MaterialTheme.typography.bodySmall)};GlyphButton("more","Manage playlist"){actions.playlistOptions(list.id)}}
             }
         }
         item {SectionHeading("Music sources","Manage",onSources)}
@@ -363,7 +434,7 @@ private fun CollectionGrid(groups:List<MusicGroup>,revision:Int,onOpen:(BrowseSe
     }
 }
 @Composable
-private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sort:Int,onSort:(Int)->Unit,state:ReplayUiState,actions:ReplayActions,topics:List<MusicGroup> = emptyList(),onTopic:(BrowseSelection)->Unit={}){
+private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sort:Int,onSort:(Int)->Unit,state:ReplayUiState,actions:ReplayActions,topics:List<MusicGroup> = emptyList(),onTopic:(BrowseSelection)->Unit={},kind:String?=null,selection:String?=null){
     var sortMenu by remember{mutableStateOf(false)}
     val activeId by remember{derivedStateOf{state.now.id}}
     Column(Modifier.fillMaxSize()){
@@ -372,7 +443,7 @@ private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sor
             Button(enabled=rows.isNotEmpty(),onClick={actions.play(rows,0)}){Glyph("play",MaterialTheme.colorScheme.onPrimary,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("Play all")}
             OutlinedButton(enabled=rows.isNotEmpty(),onClick={actions.play(rows,rows.indices.random(),true)}){Glyph("shuffle",MaterialTheme.colorScheme.primary,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("Shuffle")}
             Spacer(Modifier.weight(1f))
-            Box{
+            if(kind !in listOf("saved","most","recent"))Box{
                 GlyphButton("sort","Sort tracks"){sortMenu=true}
                 DropdownMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}){
                     listOf("Title","Artist","Album","Original order").forEachIndexed{i,label->DropdownMenuItem(text={Text(if(sort==i)"✓ $label" else label)},onClick={onSort(i);sortMenu=false})}
@@ -387,22 +458,24 @@ private fun TrackScreen(rows:List<Track>,query:String,onQuery:(String)->Unit,sor
                 item {SectionHeading("All tracks")}
             }
             items(rows,key={it.key}){t->
-                TrackRow(t,state.artRevision,activeId==t.key){val index=rows.indexOf(t);if(index>=0)actions.play(rows,index)}
+                TrackRow(t,state.artRevision,activeId==t.key, favorite=t.key in state.personal.favorites,extra=when(kind){"most","recent"->state.personal.stats[t.key]?.let{"${it.count} plays"}.orEmpty();"podcasts"->state.personal.positions[t.key]?.takeIf{it>0}?.let{"Resume at ${clock(it)}"}.orEmpty();else->""},onOptions={actions.trackOptions(t,selection.takeIf{kind=="saved"})}){val index=rows.indexOf(t);if(index>=0)actions.play(rows,index)}
             }
         }
     }
 }
 @Composable
-private fun TrackRow(t:Track,revision:Int,active:Boolean,onPlay:()->Unit){
+private fun TrackRow(t:Track,revision:Int,active:Boolean,favorite:Boolean=false,extra:String="",onOptions:(()->Unit)?=null,onPlay:()->Unit){
     val colors=MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if(active)colors.primaryContainer else Color.Transparent).clickable(onClick=onPlay).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Cover(t,revision,Modifier.size(54.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
             Text(t.title,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,color=if(active)colors.onPrimaryContainer else colors.onSurface)
             Text(t.artist.ifBlank{"Unknown artist"}+if(t.duration>0)" · "+clock(t.duration*1000L)else "",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(t.playlist.isNotBlank())Text(t.playlist,style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(t.playlist.isNotBlank()||extra.isNotBlank())Text(listOf(t.playlist,extra).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
+        if(favorite)Text("♥",color=colors.primary)
         FormatBadge(t.formatLabel)
+        if(onOptions!=null)GlyphButton("more","Track options",onClick=onOptions)
         if(active)Glyph("playing",colors.onPrimaryContainer,Modifier.size(20.dp))
     }
 }
@@ -482,6 +555,7 @@ private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit
                 Text("Now playing",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(now.track?.playlist.orEmpty(),style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
+            now.track?.let{track->GlyphButton("more","Track options"){actions.trackOptions(track,null)}}
             GlyphButton("queue","Playback queue",enabled=now.queueSize>0,onClick=onQueue)
         }
         if(now.id.isEmpty()){EmptyLibrary("Nothing playing","Choose a track from your library.");return}

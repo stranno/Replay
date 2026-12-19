@@ -177,7 +177,7 @@ object Downloads {
                 try {
                     r.setDataSource(f.local.path)
                     r.embeddedPicture?.let { art -> runCatching { ArtCache.store(t,art) } }
-                    Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null)
+                    Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE))
                     Indexer.changed() // Refresh local artwork and embedded tags in the visible library.
                 } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} }
                 finally { runCatching{r.release()} }
@@ -386,8 +386,19 @@ class PlaybackService:MediaLibraryService(){
         @Volatile private var active:PlaybackService?=null
         fun clearAudioCache(done:(Result<Downloads.ClearReport>)->Unit):Boolean =
             active?.startCacheClear(done)?:false
+        fun applyPersonalSettings(account:Long,selected:Set<Long>){active?.let{s->s.handler.post{
+            if(!s.destroyed&&Telegram.accountId==account){
+                val p=Library.prefs();s.player.shuffleModeEnabled=p.getBoolean("shuffle",false);s.player.repeatMode=p.getInt("repeat",0).coerceIn(0,2)
+                for(i in s.player.mediaItemCount-1 downTo 0){
+                    val parts=s.player.getMediaItemAt(i).mediaId.split('/')
+                    if(parts.getOrNull(0)?.toLongOrNull()==account&&parts.getOrNull(1)?.toLongOrNull()?.let{it !in selected}==true)s.player.removeMediaItem(i)
+                }
+            }
+        }}}
     }
     private lateinit var player:ExoPlayer;private lateinit var session:MediaLibrarySession
+    private lateinit var ledger:PlaybackLedger
+    private var lastPersonalSync=0L
     private lateinit var browser:CarBrowser
     // Media3 1.6.1 requests a session using an anonymous legacy placeholder
     // during the synchronous platform onBind call, before authenticating the
@@ -408,11 +419,13 @@ class PlaybackService:MediaLibraryService(){
     private val ids=mutableMapOf<String,Int>()
     private val completed=mutableSetOf<String>()
     private var lastTrimAt=0L
-    private val tick=object:Runnable{override fun run(){plan();handler.postDelayed(this,500)}}
+    private val tick=object:Runnable{override fun run(){plan();ledger.tick();val now=android.os.SystemClock.elapsedRealtime();if(now-lastPersonalSync>=300000L){lastPersonalSync=now;PersonalSync.request()};handler.postDelayed(this,500)}}
     override fun onCreate(){super.onCreate()
         browser=CarBrowser(this);CarBrowser.trace("Playback service created");browser.restore()
         player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{AudioSource()})).build()
         Diagnostics.attach(player)
+        ledger=PlaybackLedger(player,handler)
+        player.shuffleModeEnabled=Library.prefs().getBoolean("shuffle",false);player.repeatMode=Library.prefs().getInt("repeat",0).coerceIn(0,2)
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
         player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_LOCAL)
         val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -448,11 +461,14 @@ class PlaybackService:MediaLibraryService(){
             }
         }).setSessionActivity(intent).build()
         player.addListener(object:Player.Listener{
+            override fun onMediaItemTransition(mediaItem:MediaItem?,reason:Int){ledger.onTransition(reason)}
             override fun onEvents(player:Player,events:Player.Events){
                 if(Downloads.isClearing){
                     if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
                     return
                 }
+                if(events.contains(Player.EVENT_IS_PLAYING_CHANGED)||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||events.contains(Player.EVENT_POSITION_DISCONTINUITY))ledger.tick()
+                if(events.contains(Player.EVENT_REPEAT_MODE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))Library.prefs().edit().putBoolean("shuffle",player.shuffleModeEnabled).putInt("repeat",player.repeatMode).apply()
                 val reset=events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_POSITION_DISCONTINUITY)
                 val rebuild=reset||events.contains(Player.EVENT_TIMELINE_CHANGED)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_REPEAT_MODE_CHANGED)
                 if(reset||rebuild||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||events.contains(Player.EVENT_IS_PLAYING_CHANGED)){
@@ -624,7 +640,7 @@ class PlaybackService:MediaLibraryService(){
         if(active===this){active=null;Downloads.setPrefetchAllowed(false)}
         handler.removeCallbacksAndMessages(null)
         desired=null
-        session.release();player.release()
+        ledger.close();session.release();player.release();PersonalSync.request()
         // Let pending maintenance finish, but retire speculative work if the service is gone.
         if(!Downloads.isClearing)worker.execute{
             if(active==null){Downloads.suspendPrefetch(null){active==null};Downloads.retireDemand(null){active==null}}

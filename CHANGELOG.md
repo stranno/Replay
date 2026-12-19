@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+- Add favorites, recently played and most-played views, editable named playlists, podcast classification and resume positions, and local listening history with per-track play counts and listened time.
+- Extract embedded genre tags from already completed audio files; migrate the existing index without dropping data.
+- Track actual playback in the Media3 service, including external media controllers.
+- Add opt-in account synchronization through device-specific Replay JSON documents in Telegram Saved Messages; merge individual settings and personal records without double-counting playback events. Exclude credentials, database keys and audio data.
+- Preserve the existing streaming, prefetch, DBG, update and Android Auto integration. Full lyrics and the seasonal listening recap remain planned.
+
 ## 0.2.0
 - Introduce the original Replay Material 3 / Compose phone library, source/topic navigation, album/artist collections, cached artwork, mini and full playback views, and queue editing.
 - Keep Telegram history indexing opt-in per selected chat. Discover groups/channels by explicit chat-title search or browse main/archived chat metadata; retain chosen sources between updates. Reinforce local browse and insert source scoping, including Android Auto.

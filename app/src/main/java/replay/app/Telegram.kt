@@ -33,7 +33,7 @@ object Telegram {
     private val listeners=CopyOnWriteArrayList<()->Unit>()
     fun observe(listener:()->Unit){listeners.add(listener)}
     fun remove(listener:()->Unit){listeners.remove(listener)}
-    private fun notifyAuth(){listeners.forEach{it()}}
+    private fun notifyAuth(){listeners.forEach{it()};if(isConnected()&&accountId!=0L)PersonalSync.request()}
     private val gapListeners=CopyOnWriteArrayList<(Long)->Unit>()
     fun observeGap(listener:(Long)->Unit){gapListeners.add(listener)}
     fun removeGap(listener:(Long)->Unit){gapListeners.remove(listener)}

@@ -13,12 +13,12 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 class ReplayApp : Application() {
-    override fun onCreate() { super.onCreate(); Library.init(this); Diagnostics.init(this); LiveIndex.init() }
+    override fun onCreate() { super.onCreate(); Library.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init() }
 }
 data class Source(val chat: Long, val name: String, val checkpoint: Long, val cursor: Long, val high: Long)
 data class Track(val account: Long, val chat: Long, val message: Long, val topic: Long, val playlist: String,
                  val title: String, val artist: String, val album: String, val name: String, val duration: Int,
-                 val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "") {
+                 val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "", val genre:String = "") {
     val key get() = "$account/$chat/$message"
     val formatLabel get() = AudioFormatLabel.of(name,mime)
     fun item(includeArtwork:Boolean=true): MediaItem = MediaItem.Builder().setMediaId(key).setUri("replay://track/$key")
@@ -29,16 +29,16 @@ object Library {
     private lateinit var helper: SQLiteOpenHelper
     fun init(c: Context) {
         app = c.applicationContext
-        helper = object : SQLiteOpenHelper(app,"library.db",null,1) {
+        helper = object : SQLiteOpenHelper(app,"library.db",null,2) {
 
             override fun onCreate(db: SQLiteDatabase) {
                 db.execSQL("CREATE TABLE sources(account INTEGER, chat INTEGER, name TEXT, checkpoint INTEGER DEFAULT 0, cursor INTEGER DEFAULT 0, high INTEGER DEFAULT 0, PRIMARY KEY(account,chat))")
-                db.execSQL("CREATE TABLE tracks(account INTEGER, chat INTEGER, message INTEGER, topic INTEGER, playlist TEXT, title TEXT, artist TEXT, album TEXT, name TEXT, duration INTEGER, mime TEXT, size INTEGER, fileId INTEGER, uniqueId TEXT, lyrics TEXT DEFAULT '', PRIMARY KEY(account,chat,message))")
+                db.execSQL("CREATE TABLE tracks(account INTEGER, chat INTEGER, message INTEGER, topic INTEGER, playlist TEXT, title TEXT, artist TEXT, album TEXT, name TEXT, duration INTEGER, mime TEXT, size INTEGER, fileId INTEGER, uniqueId TEXT, lyrics TEXT DEFAULT '', genre TEXT DEFAULT '', PRIMARY KEY(account,chat,message))")
                 db.execSQL("CREATE INDEX tracks_playlist ON tracks(account,chat,topic,message)")
                 db.execSQL("CREATE INDEX tracks_title ON tracks(account,title COLLATE NOCASE)")
                 db.execSQL("CREATE TABLE cache(account INTEGER, fileId INTEGER, uniqueId TEXT, touched INTEGER, PRIMARY KEY(account,fileId))")
             }
-            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unsupported schema")
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { if(oldVersion<2)db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT DEFAULT ''") }
         }
         helper.setWriteAheadLoggingEnabled(true)
     }
@@ -62,7 +62,7 @@ object Library {
             sql+=" AND (title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')"; repeat(4){args.add(pattern)}
         }
         sql+=if(playlist==null) " ORDER BY title COLLATE NOCASE,chat,message" else " ORDER BY message"
-        return db.rawQuery(sql,args.toTypedArray()).use { c -> buildList { while(c.moveToNext()) add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14))) } }
+        return db.rawQuery(sql,args.toTypedArray()).use { c -> buildList { while(c.moveToNext()) add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15))) } }
     }
     data class Playlist(val chat:Long,val topic:Long,val name:String,val count:Int)
     fun playlists(account:Long)=db.rawQuery("SELECT chat,topic,playlist,count(*) FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat) GROUP BY chat,topic ORDER BY playlist COLLATE NOCASE",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Playlist(c.getLong(0),c.getLong(1),c.getString(2),c.getInt(3)))}}
@@ -75,17 +75,17 @@ object Library {
         val args=mutableListOf("$account");var sql="SELECT * FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat)"
         if(playlist!=null){sql+=" AND chat=? AND topic=? ORDER BY message";args.add("${playlist.first}");args.add("${playlist.second}")}else sql+=" ORDER BY title COLLATE NOCASE,chat,message"
         sql+=" LIMIT ? OFFSET ?";args.add("$size");args.add("$start")
-        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14)))}}
+        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15)))}}
     }
     fun track(key: String): Track? {
         val p=key.split('/').map { it.toLongOrNull() ?: return null }; if(p.size!=3) return null
         if(p[0]!=Telegram.accountId || !isSelected(p[0],p[1])) return null
-        return db.rawQuery("SELECT * FROM tracks WHERE account=? AND chat=? AND message=?",p.map{it.toString()}.toTypedArray()).use { c -> if(!c.moveToFirst()) null else Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14)) }
+        return db.rawQuery("SELECT * FROM tracks WHERE account=? AND chat=? AND message=?",p.map{it.toString()}.toTypedArray()).use { c -> if(!c.moveToFirst()) null else Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15)) }
     }
     fun put(t: Track) {
         if(!isSelected(t.account,t.chat)) return
         db.execSQL("INSERT OR IGNORE INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM sources WHERE account=? AND chat=?)",arrayOf(t.account,t.chat,t.message,t.topic,t.playlist,t.title,t.artist,t.album,t.name,t.duration,t.mime,t.size,t.fileId,t.unique,t.account,t.chat))
-        db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
+        db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,genre=CASE WHEN uniqueId<>? THEN '' ELSE genre END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
     }
     fun remove(account:Long,chat:Long,message:Long) { db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
     fun page(account:Long,s:Source,rows:List<Track>,cursor:Long,high:Long,finished:Boolean) {
@@ -95,8 +95,8 @@ object Library {
             else d.execSQL("UPDATE sources SET cursor=?,high=? WHERE account=? AND chat=?",arrayOf(cursor,high,account,s.chat))
         };d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
-    fun updateTags(t:Track,title:String?,artist:String?,album:String?,duration:Int,lyrics:String?) {
-        val v=ContentValues(); if(!title.isNullOrBlank())v.put("title",title); if(!artist.isNullOrBlank())v.put("artist",artist); if(!album.isNullOrBlank())v.put("album",album); if(duration>0)v.put("duration",duration); if(!lyrics.isNullOrBlank())v.put("lyrics",lyrics)
+    fun updateTags(t:Track,title:String?,artist:String?,album:String?,duration:Int,lyrics:String?,genre:String?=null) {
+        val v=ContentValues(); if(!title.isNullOrBlank())v.put("title",title); if(!artist.isNullOrBlank())v.put("artist",artist); if(!album.isNullOrBlank())v.put("album",album); if(duration>0)v.put("duration",duration); if(!lyrics.isNullOrBlank())v.put("lyrics",lyrics); if(!genre.isNullOrBlank())v.put("genre",genre)
         if(v.size()>0) db.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique))
     }
     data class Cached(val id:Int,val unique:String,val touched:Long)

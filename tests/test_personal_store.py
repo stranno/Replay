@@ -1,0 +1,51 @@
+"""Host tests for the exact SQLite statements used by Replay personal state."""
+import pathlib, sqlite3, re, unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]/'app/src/main/java/replay/app'
+PERSONAL=(ROOT/'PersonalStore.kt').read_text(encoding='utf-8')
+LIBRARY=(ROOT/'Library.kt').read_text(encoding='utf-8')
+SYNC=(ROOT/'PersonalSync.kt').read_text(encoding='utf-8')
+def sql(source, prefix):
+    return re.search(r'db\.execSQL\("('+re.escape(prefix)+r'[^"]+)"',source).group(1)
+
+class PersonalStoreTest(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        self.db.execute(sql(PERSONAL,'CREATE TABLE records'))
+        self.insert=sql(PERSONAL,'INSERT OR IGNORE INTO records')
+        self.update=sql(PERSONAL,'UPDATE records SET updated=')
+    def merge(self,a,k,t,d,v):
+        self.db.execute(self.insert,(a,k,t,d,v))
+        self.db.execute(self.update,(t,d,v,a,k,t,t,d))
+    def test_merge_idempotent_for_play(self):
+        for _ in range(3):self.merge(1,'play:unique',100,'a','{"listened":10000}')
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM records WHERE k LIKE 'play:%'").fetchone()[0],1)
+        self.merge(1,'play:unique',200,'a','{"listened":25000}')
+        self.merge(1,'play:unique',100,'b','{"listened":10000}')
+        self.assertEqual(self.db.execute('SELECT value FROM records').fetchone()[0],'{"listened":25000}')
+    def test_deterministic_tie_and_independent_changes(self):
+        for a,b in [('a','b'),('b','a')]:
+            self.db.execute('DELETE FROM records')
+            self.merge(1,'favorite:1/2/3',100,a,a)
+            self.merge(1,'favorite:1/2/3',100,b,b)
+            self.merge(1,'favorite:1/2/4',101,'x','x')
+            self.assertEqual(self.db.execute('SELECT value FROM records ORDER BY k').fetchall(),[('b',),('x',)])
+    def test_tombstones_and_account_isolation(self):
+        self.merge(1,'playlist:id',100,'a','{"deleted":false}')
+        self.merge(2,'playlist:id',100,'b','{"deleted":false}')
+        self.merge(1,'playlist:id',200,'a','{"deleted":true}')
+        self.merge(1,'playlist:id',100,'b','{"deleted":false}')
+        self.assertEqual(self.db.execute('SELECT account,value FROM records ORDER BY account').fetchall(),[(1,'{"deleted":true}'),(2,'{"deleted":false}')])
+    def test_genre_upgrade_keeps_existing_tracks(self):
+        create=sql(LIBRARY,'CREATE TABLE tracks')
+        v1=create.replace(", genre TEXT DEFAULT ''","")
+        self.db.execute(v1)
+        self.db.execute("INSERT INTO tracks(account,chat,message,title,lyrics) VALUES(1,2,3,'Song','embedded')")
+        self.db.execute(sql(LIBRARY,'ALTER TABLE tracks ADD COLUMN genre'))
+        self.assertEqual(self.db.execute('SELECT account,chat,message,title,lyrics,genre FROM tracks').fetchone(),(1,2,3,'Song','embedded',''))
+    def test_snapshot_option_allowlist(self):
+        allowed=set(re.findall(r'Option\("([^"]+)","([^"]+)"',SYNC))
+        self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
+        for secret in ['apiId','apiHash','dbKey','databaseEncryptionKey']:
+            self.assertNotIn(secret,SYNC)
+if __name__=='__main__':unittest.main()
