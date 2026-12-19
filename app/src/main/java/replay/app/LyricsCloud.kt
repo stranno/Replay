@@ -182,12 +182,12 @@ internal object LyricsCloud {
             file.delete();require(records.size>1){"Single lyric exceeds upload limit"};records=records.take(records.size/2)
         }
         val filter=index(records).encode()
-        val caption="$MARKER $id $hash $filter"
-        require(caption.length<=1024){"Lyric index caption exceeds limit"}
+        val captionText="$MARKER $id $hash $filter"
+        require(captionText.length<=1024){"Lyric index caption exceeds limit"}
         if(flushAccount==a)flushAccount=0
         val content=TdApi.InputMessageDocument().apply{
             document=TdApi.InputDocument().apply{document=TdApi.InputFileLocal(file.absolutePath);thumbnail=null;disableContentTypeDetection=true}
-            caption=TdApi.FormattedText(caption,emptyArray())
+            this.caption=TdApi.FormattedText(captionText,emptyArray())
         }
         // Persist the hash before submitting; the sending callback can arrive very quickly.
         p.edit().putString("pendingHash",hash).putLong("pendingAt",System.currentTimeMillis()).remove("pendingId").commit()
