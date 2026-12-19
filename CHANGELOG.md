@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.1
+- Fix a Kotlin declaration collision between the new advanced playback controller and the existing prefetch progression flag. Preserve the prefetch policy and all advanced audio features.
+
 ## 0.5.0
 - Add optional ReplayGain from verified embedded tags, per-file gain/peak persistence, a 15-filter PCM parametric equalizer with AutoEq/APO text import, local output profiles, preamp, conservative clipping protection, balance, compression and DSP diagnostics.
 - Revisit supported metadata after schema migration without dropping audio, personal data or existing tags/artwork. Explicit Sync now also resumes and retries background metadata indexing.
