@@ -180,7 +180,7 @@ object Downloads {
                     Library.updateTags(t,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null,r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE))
                     Indexer.changed() // Refresh local artwork and embedded tags in the visible library.
                 } catch(_:Exception){ synchronized(tagged){tagged.remove(t.key+"/"+f.remote.uniqueId)} }
-                finally { runCatching{r.release()} }
+                finally { runCatching{r.release()};runCatching{Lyrics.inspect(Library.track(t.key)?.takeIf{it.unique==t.unique&&it.size==t.size}?:t,f.local.path)} }
             }
         }
     }
@@ -537,7 +537,7 @@ class PlaybackService:MediaLibraryService(){
         return if(accepted)session else null
     }
     private fun plan(rebuild:Boolean=false,reset:Boolean=false){
-        if(destroyed||Downloads.isClearing)return
+        if(destroyed||Downloads.isClearing){Lyrics.safety(null,false,false);return}
         val current=player.currentMediaItem?.mediaId
         val maxSeconds=Library.prefs().getInt("prefetch",900)
         val limit=Library.prefs().getInt("cacheMiB",512)*1048576L
@@ -576,6 +576,7 @@ class PlaybackService:MediaLibraryService(){
         val changed=desired!=request
         if(changed)desired=request
         Downloads.setPrefetchAllowed(gate==PrefetchPolicy.Gate.RUNNING)
+        Lyrics.safety(current,ready&&(!player.playWhenReady||trimSafe),gate==PrefetchPolicy.Gate.RUNNING)
         Diagnostics.prefetchGate(gate.name,buffered,maxSeconds)
         if(planning||(!changed&&now-lastWorkerAt<1000))return
         val snapshot=desired?:return
@@ -616,6 +617,7 @@ class PlaybackService:MediaLibraryService(){
             Diagnostics.plan(protected,spec.current?.let{ids[it]}?:-1)
         }
         publish()
+        if(current())Lyrics.plan(plannedTracks)
         if(safe()){
             val upcoming=plannedTracks.drop(1)
             Downloads.reconcilePrefetch(spec.current,upcoming.map{it.key}.toSet(),::safe)
@@ -637,7 +639,7 @@ class PlaybackService:MediaLibraryService(){
     override fun onDestroy(){
         destroyed=true
         CarBrowser.trace("Playback service destroyed");browser.close()
-        if(active===this){active=null;Downloads.setPrefetchAllowed(false)}
+        if(active===this){active=null;Downloads.setPrefetchAllowed(false);Lyrics.safety(null,false,false)}
         handler.removeCallbacksAndMessages(null)
         desired=null
         ledger.close();session.release();player.release();PersonalSync.request()

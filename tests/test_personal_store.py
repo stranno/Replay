@@ -43,9 +43,27 @@ class PersonalStoreTest(unittest.TestCase):
         self.db.execute("INSERT INTO tracks(account,chat,message,title,lyrics) VALUES(1,2,3,'Song','embedded')")
         self.db.execute(sql(LIBRARY,'ALTER TABLE tracks ADD COLUMN genre'))
         self.assertEqual(self.db.execute('SELECT account,chat,message,title,lyrics,genre FROM tracks').fetchone(),(1,2,3,'Song','embedded',''))
+    def test_incremental_migration_and_ack(self):
+        for table in ('sync_outbox','sync_seen','sync_seed'):
+            self.db.execute(sql(PERSONAL,'CREATE TABLE '+table))
+        def statement(prefix):
+            return re.search(r'd\.execSQL\("('+re.escape(prefix)+r'[^"]+)"',PERSONAL).group(1)
+        self.merge(1,'play:unique',100,'a','first')
+        self.merge(2,'play:other',100,'b','other')
+        self.db.execute(statement('INSERT OR IGNORE INTO sync_outbox SELECT'),(1,))
+        self.assertEqual(self.db.execute('SELECT account,k,updated FROM sync_outbox').fetchall(),[(1,'play:unique',100)])
+        self.db.execute(statement('INSERT OR REPLACE INTO sync_outbox'),(1,'play:unique',200,'a','new'))
+        ack=statement('DELETE FROM sync_outbox WHERE account=? AND k=? AND updated=')
+        self.db.execute(ack,(1,'play:unique',100,'a'))
+        self.assertEqual(self.db.execute('SELECT updated,value FROM sync_outbox').fetchall(),[(200,'new')])
+        self.db.execute(ack,(1,'play:unique',200,'a'))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM sync_outbox').fetchone()[0],0)
+        seen=statement('INSERT OR IGNORE INTO sync_seen')
+        self.db.execute(seen,(1,'v2:hash'));self.db.execute(seen,(1,'v2:hash'))
+        self.assertEqual(self.db.execute('SELECT account,token FROM sync_seen').fetchall(),[(1,'v2:hash')])
     def test_snapshot_option_allowlist(self):
         allowed=set(re.findall(r'Option\("([^"]+)","([^"]+)"',SYNC))
-        self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
+        self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('playback','lyricsMode'),('playback','lyricsLyrically'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})
         for secret in ['apiId','apiHash','dbKey','databaseEncryptionKey']:
             self.assertNotIn(secret,SYNC)
 if __name__=='__main__':unittest.main()

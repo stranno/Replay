@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+- Add embedded-first FLAC, OGG/Opus, ID3 and MP4 lyric inspection, a separate cache, explicit online search preferences, and Better Lyrics, LRCLIB and optional Lyrically lookup. Unknown metadata does not trigger a provider request.
+- Add full-screen lyrics with real LRC/eLRC/TTML timing, line seeking, word/syllable highlighting, adjustable timing offsets, follow mode and minimal transport.
+- Coordinate automatic lyric lookup with the existing adaptive prefetch plan and add DBG counters. Keep Android Auto media browsing/playback unchanged.
+- Migrate personal state to GZIP-compressed incremental batches in Saved Messages, with per-key outbox coalescing, exact-version acknowledgement, replay-safe merging and legacy snapshot import. Old documents remain available; remote journal compaction is deferred.
+- Add host tests for lyric parsing, bounded GZIP and incremental database migration/acknowledgement.
+
 ## 0.3.0
 - Add favorites, recently played and most-played views, editable named playlists, podcast classification and resume positions, and local listening history with per-track play counts and listened time.
 - Extract embedded genre tags from already completed audio files; migrate the existing index without dropping data.

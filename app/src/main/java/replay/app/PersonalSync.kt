@@ -7,14 +7,15 @@ import org.drinkless.tdlib.TdApi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Local-first state replication to Saved Messages. One JSON document per installation.
+/** Local-first state replication to Saved Messages. Immutable compressed, coalesced batches; migrate legacy JSON snapshots.
  * No Telegram session information, API credentials, paths, TDLib file IDs or audio data. */
 object PersonalSync {
-    private const val MARKER="ReplayPersonalV1"
+    private const val LEGACY="ReplayPersonalV1"
+    private const val MARKER="ReplayPersonalV2"
+    private const val MAX_COMPRESSED=8*1024*1024
     private const val MAX_BYTES=16*1024*1024
     private const val MAX_RECORDS=150000
     private val worker=Executors.newSingleThreadExecutor()
@@ -34,6 +35,8 @@ object PersonalSync {
         Option("playback","shuffle",false){it is Boolean},
         Option("playback","repeat",0){it is Int&&it in 0..2},
         Option("playback","songSort",0){it is Int&&it in 0..3},
+        Option("playback","lyricsMode",0){it is Int&&it in 0..3},
+        Option("playback","lyricsLyrically",false){it is Boolean},
         Option("updates","automatic",true){it is Boolean},
         Option("updates","stable",false){it is Boolean},
         Option("diagnostics","enabled",false){it is Boolean}
@@ -89,11 +92,11 @@ object PersonalSync {
     private fun encode(a:Long,id:String,records:List<PersonalRecord>):String{
         require(records.size<=MAX_RECORDS){"Personal library too large for one snapshot"}
         val list=JSONArray();records.forEach{r->list.put(JSONObject().put("key",r.key).put("updated",r.updated).put("device",r.device).put("value",r.value))}
-        return JSONObject().put("version",1).put("account",a.toString()).put("device",id).put("records",list).toString().also{require(it.toByteArray(Charsets.UTF_8).size<=MAX_BYTES){"Personal snapshot exceeds 16 MiB"}}
+        return JSONObject().put("version",2).put("account",a.toString()).put("device",id).put("records",list).toString().also{require(it.toByteArray(Charsets.UTF_8).size<=MAX_BYTES){"Personal snapshot exceeds 16 MiB"}}
     }
-    private fun decode(a:Long,owner:String,text:String):List<PersonalRecord>{
+    private fun decode(a:Long,owner:String,text:String,version:Int):List<PersonalRecord>{
         require(text.toByteArray(Charsets.UTF_8).size<=MAX_BYTES)
-        val root=JSONObject(text);require(root.getInt("version")==1&&root.getString("account")==a.toString()&&root.getString("device")==owner)
+        val root=JSONObject(text);require(root.getInt("version")==version&&root.getString("account")==a.toString()&&root.getString("device")==owner)
         val arr=root.getJSONArray("records");require(arr.length()<=MAX_RECORDS)
         return (0 until arr.length()).map{i->
             val o=arr.getJSONObject(i);PersonalRecord(o.getString("key"),o.getLong("updated"),o.getString("device"),o.getJSONObject("value")).also{validate(a,it)}
@@ -108,49 +111,78 @@ object PersonalSync {
         lastRequest=now;status="Synchronizing…"
         worker.execute{
             try{status=sync(a)}
-            catch(e:Exception){status="Pending: ${e.message?.take(160)?:e.javaClass.simpleName}"}
+            catch(e:Exception){status="Pending: ${e.message?.take(160)?:e.javaClass.simpleName}";PersonalStore.worker.execute{if(a==Telegram.accountId)runCatching{PersonalStore.reload(a);PersonalStore.changed()}}}
             finally{running.set(false);if(again.getAndSet(false))request(true)}
+        }
+    }
+    fun sent(m:TdApi.Message){
+        val content=m.content as? TdApi.MessageDocument?:return
+        if(content.caption.text.startsWith("$MARKER "))request(true)
+    }
+    private fun scan(a:Long,chat:Long,marker:String,cutoff:Long,accept:(TdApi.Message)->Unit){
+        var from=0L
+        while(true){
+            checkAccount(a)
+            val q=TdApi.SearchChatMessages().apply{chatId=chat;query=marker;fromMessageId=from;offset=0;limit=100;filter=TdApi.SearchMessagesFilterDocument()}
+            val page=Telegram.call(q) as TdApi.FoundChatMessages
+            for(m in page.messages)if(m.date.toLong()>=cutoff&&m.sendingState==null)accept(m)
+            val next=page.nextFromMessageId
+            if(next==0L||next==from||page.messages.any{it.date.toLong()<cutoff})break
+            from=next
         }
     }
     private fun sync(a:Long):String{
         checkAccount(a)
         val chat=(Telegram.call(TdApi.CreatePrivateChat(a,false)) as TdApi.Chat).id
-        val id=PersonalStore.device();val snapshots=linkedMapOf<String,TdApi.Message>();var from=0L
-        // Search only the user's Saved Messages and only Replay's exact protocol marker.
-        for(pageIndex in 0 until 10){
-            checkAccount(a)
-            val q=TdApi.SearchChatMessages().apply{chatId=chat;query=MARKER;fromMessageId=from;offset=0;limit=100;filter=TdApi.SearchMessagesFilterDocument()}
-            val page=Telegram.call(q) as TdApi.FoundChatMessages
-            for(m in page.messages){
-                val doc=m.content as? TdApi.MessageDocument?:continue
-                val caption=doc.caption.text;val owner=caption.removePrefix("$MARKER ")
-                if(caption!="$MARKER $owner"||!PersonalStore.validDevice(owner)||doc.document.fileName!="replay-personal-$owner.json"||
-                    doc.document.document.size !in 1L..MAX_BYTES.toLong()||m.sendingState!=null)continue
-                if(snapshots.size<64||owner==id)snapshots.putIfAbsent(owner,m)
-            }
-            val next=page.nextFromMessageId;if(next==0L||next==from)break;from=next
-        }
-        val p=local(a)
-        val incoming=linkedMapOf<String,PersonalRecord>()
-        var ownRemoteDigest:String?=null
-        for((owner,m) in snapshots){
+        val id=PersonalStore.device();val p=local(a)
+        val now=System.currentTimeMillis()/1000
+        val full=now-p.getLong("v2FullAt",0)>86400L||p.getLong("v2ScanAt",0)>now
+        val cutoff=if(full)0L else (p.getLong("v2ScanAt",0)-172800L).coerceAtLeast(0)
+        PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.seedOutbox(a)}.get()
+        var imported=false
+        fun ingest(m:TdApi.Message,owner:String,token:String,hash:String?,version:Int){
+            if(PersonalStore.seen(a,token))return
             checkAccount(a)
             val doc=(m.content as TdApi.MessageDocument).document.document
             val file=Telegram.call(TdApi.DownloadFile(doc.id,4,0,0,true)){Telegram.accountId!=a||!enabled()} as TdApi.File
-            check(file.local.isDownloadingCompleted){"Snapshot download incomplete"}
-            val f=File(file.local.path);require(f.length() in 1L..MAX_BYTES.toLong())
-            val raw=f.readText(Charsets.UTF_8)
-            // Fail closed on an invalid snapshot; never replace it with an empty state.
-            val records=decode(a,owner,raw)
-            for(r in records){val old=incoming[r.key];if(old==null||r.updated>old.updated||(r.updated==old.updated&&r.device>old.device))incoming[r.key]=r}
-            require(incoming.size<=MAX_RECORDS){"Combined personal library too large"}
-            if(owner==id)ownRemoteDigest=digest(raw)
+            check(file.local.isDownloadingCompleted){"Personal document download incomplete"}
+            val f=File(file.local.path)
+            require(f.length() in 1L..(if(version==2)MAX_COMPRESSED else MAX_BYTES).toLong())
+            val raw=if(version==2)PersonalWire.read(f,MAX_BYTES)else f.readText(Charsets.UTF_8)
+            if(hash!=null)require(PersonalWire.digest(raw)==hash){"Personal batch digest mismatch"}
+            val records=decode(a,owner,raw,version)
+            PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.receive(a,token,records,version==2&&owner==id)}.get()
+            imported=true
         }
-        val json=PersonalStore.worker.submit<String>{
+        // Read V1 snapshots without editing or deleting them, including later updates from old clients.
+        val legacy=linkedMapOf<String,TdApi.Message>()
+        scan(a,chat,LEGACY,0){m->
+            val content=m.content as? TdApi.MessageDocument
+            if(content!=null){
+                val owner=content.caption.text.removePrefix("$LEGACY ")
+                if(content.caption.text=="$LEGACY $owner"&&PersonalStore.validDevice(owner)&&content.document.fileName=="replay-personal-$owner.json"&&content.document.document.size in 1L..MAX_BYTES.toLong())legacy.putIfAbsent(owner,m)
+            }
+        }
+        for((owner,m) in legacy){
+            val file=(m.content as TdApi.MessageDocument).document.document
+            val identity=file.remote.uniqueId.ifBlank{file.id.toString()}
+            ingest(m,owner,"v1:$owner:${m.id}:${m.editDate}:$identity",null,1)
+        }
+        // Search only Saved Messages, with a two-day overlap and a daily full reconciliation.
+        scan(a,chat,MARKER,cutoff){m->
+            val content=m.content as? TdApi.MessageDocument
+            if(content!=null){
+                val parts=content.caption.text.split(' ')
+                if(parts.size==3&&parts[0]==MARKER&&PersonalStore.validDevice(parts[1])&&parts[2].matches(Regex("[0-9a-f]{64}"))&&content.document.fileName=="replay-personal-${parts[1]}-${parts[2]}.json.gz"&&content.document.document.size in 1L..MAX_COMPRESSED.toLong()){
+                    ingest(m,parts[1],"v2:${parts[2]}",parts[2],2)
+                }
+            }
+        }
+        checkAccount(a)
+        p.edit().putLong("v2ScanAt",now).apply{if(full)putLong("v2FullAt",now)}.apply()
+        PersonalStore.worker.submit<Unit>{
             checkAccount(a)
-            PersonalStore.merge(a,incoming.values.toList())
-            // Existing remote settings win over never-edited installation defaults; every explicit
-            // preference change is versioned independently. Do not copy entire preference files.
+            var changed=imported
             for(o in options){
                 val r=PersonalStore.record(a,settingKey(o))
                 if(r==null)PersonalStore.put(a,settingKey(o),JSONObject().put("value",value(o)))
@@ -159,54 +191,56 @@ object PersonalSync {
                     if(v!=value(o)){
                         val editor=prefs(o.group).edit()
                         when(v){is Boolean->editor.putBoolean(o.key,v);is Int->editor.putInt(o.key,v);is String->editor.putString(o.key,v)}
-                        editor.apply()
+                        editor.apply();changed=true
                     }
                 }
             }
             val selected=Library.sources(a).associate{it.chat to it.name}
             val selection=PersonalStore.record(a,"sources")
             if(selection==null)sourceRecord(a,selected)
-            else {val desired=sources(selection.value);if(desired!=selected)Library.select(a,desired)}
-            PersonalStore.reload(a);PersonalStore.changed();Indexer.changed();PlaybackService.applyPersonalSettings(a,Library.sources(a).mapTo(hashSetOf()){it.chat})
-            val records=PersonalStore.records(a)
-            encode(a,id,records)
+            else {val desired=sources(selection.value);if(desired!=selected){Library.select(a,desired);changed=true}}
+            if(changed){
+                PersonalStore.reload(a);PersonalStore.changed();Indexer.changed()
+                PlaybackService.applyPersonalSettings(a,Library.sources(a).mapTo(hashSetOf()){it.chat})
+                Lyrics.settingsChanged()
+            }
         }.get()
-        val hash=digest(json)
-        if(ownRemoteDigest==hash){
-            p.edit().remove("pending").remove("pendingAt").apply()
-            File(app.cacheDir,"replay-personal-out/$a/$id").deleteRecursively()
-            return "Synchronized"
-        }
-        // A send may be accepted locally before Telegram confirms it. Never enqueue duplicates
-        // while the first document is still pending or waiting to appear in search.
-        val pending=p.getLong("pending",0L)
-        if(pending!=0L&&snapshots[id]==null){
-            val state=runCatching{(Telegram.call(TdApi.GetMessage(chat,pending)) as TdApi.Message).sendingState}.getOrNull()
+        val pendingHash=p.getString("pendingV2Hash",null)
+        val pending=p.getLong("pendingV2",0L)
+        val output=File(app.cacheDir,"replay-personal-v2-out/$a/$id")
+        if(pendingHash!=null&&!PersonalStore.seen(a,"v2:$pendingHash")){
+            val state=if(pending!=0L)runCatching{(Telegram.call(TdApi.GetMessage(chat,pending)) as TdApi.Message).sendingState}.getOrNull()else null
             if(state is TdApi.MessageSendingStatePending||
-                (state !is TdApi.MessageSendingStateFailed&&System.currentTimeMillis()-p.getLong("pendingAt",0)<120000L))return "Waiting for Telegram upload"
+                (state !is TdApi.MessageSendingStateFailed&&System.currentTimeMillis()-p.getLong("pendingV2At",0)<120000L))return "Waiting for Telegram upload"
         }
-        checkAccount(a)
-        val dir=File(app.cacheDir,"replay-personal-out/$a/$id/$hash").apply{mkdirs()}
-        val out=File(dir,"replay-personal-$id.json");out.writeText(json,Charsets.UTF_8)
-        val content=TdApi.InputMessageDocument().apply{
-            document=TdApi.InputDocument().apply{document=TdApi.InputFileLocal(out.absolutePath);thumbnail=null;disableContentTypeDetection=true}
-            caption=TdApi.FormattedText("$MARKER $id",emptyArray())
-        }
-        val previous=snapshots[id]
-        if(previous!=null){
-            val edited=Telegram.call(TdApi.EditMessageMedia(chat,previous.id,null,content)) as TdApi.Message
-            check(edited.sendingState==null)
-        }else{
+        p.edit().remove("pendingV2").remove("pendingV2Hash").remove("pendingV2At").apply()
+        output.deleteRecursively()
+        // Upload no more than four bounded batches per pass. Older unconfirmed records are
+        // coalesced by key, and exact-version acknowledgement preserves edits made during upload.
+        for(batch in 0 until 4){
+            checkAccount(a)
+            val records=PersonalStore.pending(a)
+            if(records.isEmpty())return "Synchronized"
+            val json=encode(a,id,records)
+            val hash=PersonalWire.digest(json)
+            val dir=File(output,hash).apply{mkdirs()}
+            val out=File(dir,"replay-personal-$id-$hash.json.gz")
+            PersonalWire.write(out,json)
+            require(out.length() in 1L..MAX_COMPRESSED.toLong()){"Compressed personal batch exceeds limit"}
+            val content=TdApi.InputMessageDocument().apply{
+                document=TdApi.InputDocument().apply{document=TdApi.InputFileLocal(out.absolutePath);thumbnail=null;disableContentTypeDetection=true}
+                caption=TdApi.FormattedText("$MARKER $id $hash",emptyArray())
+            }
             val sent=Telegram.call(TdApi.SendMessage().apply{chatId=chat;inputMessageContent=content}) as TdApi.Message
             if(sent.sendingState!=null){
-                p.edit().putLong("pending",sent.id).putLong("pendingAt",System.currentTimeMillis()).commit()
+                p.edit().putLong("pendingV2",sent.id).putString("pendingV2Hash",hash).putLong("pendingV2At",System.currentTimeMillis()).commit()
                 return "Waiting for Telegram upload"
             }
+            checkAccount(a)
+            PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.receive(a,"v2:$hash",records,true)}.get()
+            dir.deleteRecursively()
         }
-        checkAccount(a)
-        p.edit().remove("pending").remove("pendingAt").apply()
-        File(app.cacheDir,"replay-personal-out/$a/$id").deleteRecursively()
-        return "Synchronized"
+        val remaining=PersonalStore.pendingCount(a)
+        return if(remaining==0)"Synchronized" else "$remaining records pending"
     }
-    private fun digest(s:String)=MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
 }

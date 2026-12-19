@@ -1,0 +1,29 @@
+"""Compile and execute the actual pure Java lyrics parsers and wire format using the CI JDK."""
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+
+class LyricsTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("java"),"Java runtime required")
+    def test_lyrics_and_wire(self):
+        # Some stripped JDK installations retain the compiler module but not the javac launcher.
+        if shutil.which("javac"):
+            compiler=["javac"]
+        else:
+            modules=subprocess.check_output(["java","--list-modules"],text=True)
+            if "jdk.compiler@" not in modules:
+                self.skipTest("JDK compiler module required")
+            compiler=["java","-m","jdk.compiler/com.sun.tools.javac.Main"]
+        with tempfile.TemporaryDirectory() as output:
+            subprocess.run(compiler+["-d",output,str(ROOT/"app/src/main/java/replay/app/LyricText.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/EmbeddedLyrics.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/PersonalWire.java"),
+                                     str(ROOT/"tests/LyricsTest.java")],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
+
+if __name__=="__main__":
+    unittest.main()

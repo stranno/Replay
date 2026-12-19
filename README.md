@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.3.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.4.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -14,23 +14,52 @@ Personal Telegram music library for Android. **Development build: 0.3.0.** Repla
 - Favorites, saved playlists (add, remove, reorder, rename, delete), recent and most-played collections, listening history and per-track play counts. Podcast classification defaults to tracks of at least 20 minutes and can be overridden per track. Resume positions are local-first.
 - Opportunistic embedded title/artist/album/genre/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
 
+## Lyrics
+
+Open the full player and tap **Lyrics** for plain, line-synchronized or word/syllable-timed
+lyrics, automatic scrolling, line-to-position seeking, minimal playback controls and a
+per-track timing offset. Timings are taken from the file/provider rather than estimated.
+
+Choose **More → Lyrics** to enable manual lookup, automatic Wi-Fi lookup, or automatic lookup
+on any network. The default is embedded-only. Existing completed-file metadata extraction
+checks embedded FLAC, Vorbis/Opus, ID3 and MP4 tags first. Unsupported, ambiguous or incomplete
+metadata never triggers online lookup. No additional audio downloads are started for lyrics.
+When enabled, online lookups follow the existing audio prefetch window and are gated by
+playback readiness and buffer safety. Automatic lookups skip podcasts. The separate online
+text cache retains up to 32 MiB of provider lyrics per account, with negative-result and
+temporary-failure expiry; removing audio does not remove this lyric cache.
+
+Online lookup shares song title, artist, album and duration with external services. It never
+shares Telegram IDs, credentials or audio. Replay tries [Better Lyrics](https://betterlyrics.org/),
+optional [Lyrically](https://lyrics.paxsenix.org/) (public iTunes catalogue matching), and
+[LRCLIB](https://lrclib.net/), preferring a matching result with finer timing. Provider coverage,
+timing quality and availability vary. The optional Lyrically service is disabled initially.
+No Android Auto lyrics UI is provided.
+
 ## Account sync (optional)
 
 In **More → Account sync**, enable on each device using the same Telegram account.
-Replay stores one versioned JSON document per installation in Saved Messages, using the
-caption `ReplayPersonalV1 <device UUID>`. It is **not end-to-end encrypted**. It contains selected
-source IDs and names, preferences (appearance, playback, cache, sort, updates and diagnostics),
-favorites, named playlists, podcast overrides and positions, and individual playback events.
-Telegram credentials, TDLib session/database keys, login information, audio files, local paths
-and cached file IDs are never included. The sync opt-in itself remains device-local.
+Replay stores versioned, GZIP-compressed incremental JSON batches in Saved Messages, using the
+caption `ReplayPersonalV2 <device UUID> <SHA-256>`. It is **not end-to-end encrypted**.
+Batches contain selected source IDs and names, preferences (appearance, playback, lyrics,
+cache, sort, updates and diagnostics), favorites, named playlists, podcast overrides and
+positions, and individual playback events. Telegram credentials, TDLib session/database keys,
+login information, audio files, local paths and cached file IDs are never included. The sync
+opt-in itself remains device-local. Lyrics text/cache and manual per-track timing offsets
+remain on the device.
 
 Sync on connection/foreground, backgrounding and periodically during playback; use Sync now
 for manual refresh. Each record merges by modification timestamp with a deterministic device
 tie-break, so independent changes merge and a playback event is never counted twice. Concurrent
-edits to the same playlist or selected source set use the latest complete record. No unrelated
-Saved Messages are scanned or modified. A snapshot is limited to 16 MiB / 150,000 records;
-if the limit is reached, sync reports a failure rather than deleting local history. Disabling sync
-does not delete previously uploaded documents. Delete them manually in Saved Messages if desired.
+edits to the same playlist or selected source set use the latest complete record. The local
+outbox coalesces repeated modifications to each record and acknowledges exact uploaded versions.
+Each immutable document has an 8 MiB compressed / 16 MiB decoded safety limit, not a limit on the
+entire history. A new installation imports older V1 snapshots and previously published V2
+batches; thereafter already seen batches are not downloaded again. Upgrade all installations
+to 0.4.0 for bidirectional V2 synchronization: 0.3.0 cannot read the new batches.
+No unrelated chats are searched. Replay does not automatically delete or compact old remote
+documents; keep them for restoration. Disabling sync does not delete previously uploaded
+documents. Remote journal checkpoint/compaction is a future improvement.
 
 A play counts after 10 seconds of actual playback, or half the duration for very short tracks
 (minimum one second); seeking or buffering alone does not count. Time is sampled from the media
@@ -89,7 +118,7 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 
 - The initial 0.1.0 build was tested by the project owner. The 0.1.1 update and diagnostics changes require CI and real-device validation.
 - The initial index scans message headers/history in selected chats, including non-audio headers, so it recognizes audio documents as well as native Telegram audio. Filtered searches and FTS/paging optimization are future work. Forum grouping uses the actual message topic field when available; verify on device. Old edits/deletions that TDLib does not deliver as updates are not guaranteed to be reconciled; full audit is future work.
-- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. Full lyrics (embedded-first: do not contact providers if embedded lyrics exist; LRC/eLRC/TTML; separate 15-minute lyrics prefetch and cache), MusicBrainz, offline pins, persistent active queue restoration, seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
+- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. MusicBrainz, offline pins, persistent active queue restoration, seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
 - Cache/prefetch behavior needs real-device stress testing, especially concurrent downloads, sparse TDLib files, reconnection, and the final storage limit. No second Media3 disk cache is used. Download priority and cache target are heuristics rather than guarantees.
 - Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. The service now restores an existing login and browses the local index; initial login and full index sync still use the phone. Large collections are grouped into ranges, browse artwork is omitted, and car-specific queue expansion and voice search require further work. No wearable-specific UI, yet.
 

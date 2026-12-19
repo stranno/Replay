@@ -32,11 +32,12 @@ class MainActivity:ComponentActivity(){
     private val ui=ReplayUiState()
     private var tracksByKey=emptyMap<String,Track>()
     private var queueVisible=false
+    private var lyricsVisible=false
     private val sourceWorker=Executors.newSingleThreadExecutor()
     private var pickerGeneration=0L
     private var loadGeneration=0L
     private fun reportStatus(message:String?) { val value=message.orEmpty();status.text=value;ui.status=value }
-    private val progressTick=object:Runnable{override fun run(){if(foreground&&!isDestroyed){refreshNow();handler.postDelayed(this,500)}}}
+    private val progressTick=object:Runnable{override fun run(){if(foreground&&!isDestroyed){refreshNow();handler.postDelayed(this,if(lyricsVisible&&ui.now.playing&&!ui.now.buffering)75L else 500L)}}}
     private var controller:MediaController?=null;private var future:com.google.common.util.concurrent.ListenableFuture<MediaController>?=null
     private var readyAccount=0L
     private var screen="auth";private var qrRequested=false
@@ -101,7 +102,7 @@ class MainActivity:ComponentActivity(){
     private fun start(id:Int,hash:String){try{prefs.edit().putInt("apiId",id).putString("apiHash",hash).apply();Telegram.start(this,id,hash);auth()}catch(e:Throwable){reportStatus(e.message);credentials()}}
     private fun credentials(){screen="auth";body.removeAllViews();body.addView(text("Telegram API credentials (my.telegram.org). Stored privately on this device."));val id=EditText(this).apply{hint="API ID";inputType=2};val hash=EditText(this).apply{hint="API hash"};body.addView(id);body.addView(hash);body.addView(button("Connect"){val n=id.text.toString().toIntOrNull();if(n!=null)start(n,hash.text.toString().trim())})}
     private fun prompt(label:String,secret:Boolean=false,action:(String)->Unit){val e=EditText(this).apply{if(secret)inputType=129};AlertDialog.Builder(this).setTitle(label).setView(e).setPositiveButton("Continue"){_,_->action(e.text.toString().trim())}.setNegativeButton("Cancel",null).show()}
-    private fun resetLibraryUi(){pickerGeneration++;loadGeneration++;ui.picker=null;ui.tracks=emptyList();ui.sources=emptyList();ui.personal=PersonalView();ui.loaded=false;ui.queue=emptyList();ui.now=NowUi();queueVisible=false;tracksByKey=emptyMap()}
+    private fun resetLibraryUi(){pickerGeneration++;loadGeneration++;ui.picker=null;ui.tracks=emptyList();ui.sources=emptyList();ui.personal=PersonalView();ui.loaded=false;ui.queue=emptyList();ui.now=NowUi();queueVisible=false;lyricsVisible=false;Lyrics.show(null);tracksByKey=emptyMap()}
     private fun auth(){val s=Telegram.auth
         if(s is TdApi.AuthorizationStateReady){if(Telegram.accountId==0L){reportStatus("Connecting account…");return};if(readyAccount!=Telegram.accountId){resetLibraryUi();readyAccount=Telegram.accountId;library();sync();PersonalSync.request(true)};return}
         if(readyAccount!=0L)resetLibraryUi()
@@ -263,16 +264,32 @@ class MainActivity:ComponentActivity(){
         override fun diagnostics()=Diagnostics.menu(this@MainActivity){controller}
         override fun updates()=updater.menu()
         override fun personalSync()=personalSyncMenu()
+        override fun lyricsSettings()=lyricsMenu()
+        override fun showLyrics(key:String?){lyricsVisible=key!=null;Lyrics.show(if(foreground)key else null);handler.removeCallbacks(progressTick);if(foreground)handler.post(progressTick)}
+        override fun fetchLyrics(key:String)=Lyrics.fetch(key)
+        override fun adjustLyrics(key:String,delta:Long,reset:Boolean)=Lyrics.setOffset(key,delta,reset)
         override fun trackOptions(track:Track,playlist:String?)=trackMenu(track,playlist)
         override fun playlistOptions(id:String?)=playlistMenu(id)
         override fun sortSongs(sort:Int){ui.songSort=sort;Library.prefs().edit().putInt("songSort",sort).apply()}
         override fun theme(mode:String,dynamic:Boolean){ui.theme=mode;ui.dynamic=dynamic;prefs.edit().putString("uiTheme",mode).putBoolean("uiDynamic",dynamic).apply()}
     }
+    private fun lyricsMenu(){
+        val modes=arrayOf("Embedded only","Manual online search","Automatic on Wi-Fi","Automatic on any network")
+        AlertDialog.Builder(this).setTitle("Lyrics")
+            .setMessage("Embedded lyrics always win. Online lookup sends title, artist, album and duration to external lyrics services; no Telegram identifiers or audio are sent. Automatic search follows the configured audio prefetch window.")
+            .setPositiveButton("Download mode"){_,_->AlertDialog.Builder(this).setTitle("Lyrics download mode").setSingleChoiceItems(modes,Lyrics.mode()){dialog,i->Library.prefs().edit().putInt("lyricsMode",i).apply();Lyrics.settingsChanged();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
+            .setNeutralButton(if(Lyrics.third())"Disable Lyrically" else "Enable Lyrically"){_,_->
+                if(Lyrics.third()){Library.prefs().edit().putBoolean("lyricsLyrically",false).apply();Lyrics.settingsChanged()}
+                else AlertDialog.Builder(this).setTitle("Lyrically (optional)").setMessage("Allows public iTunes catalogue matching and the third-party Lyrically service. Availability and rights may vary. No Apple account or login is used.").setNegativeButton("Cancel",null).setPositiveButton("Enable"){_,_->Library.prefs().edit().putBoolean("lyricsLyrically",true).apply();Lyrics.settingsChanged()}.show()
+            }
+            .setNegativeButton("Clear online cache"){_,_->AlertDialog.Builder(this).setTitle("Clear downloaded lyrics?").setMessage("Embedded lyrics and timing offsets are retained.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->Lyrics.clearRemote()}.show()}
+            .show()
+    }
     private fun personalSyncMenu(){
         if(readyAccount==0L)return
         val enabled=PersonalSync.enabled()
         AlertDialog.Builder(this).setTitle("Account sync")
-            .setMessage("Replay stores a JSON document in your Telegram Saved Messages: configuration, selected sources, favorites, playlists, listening history, counts and podcast positions. It is not end-to-end encrypted. Telegram credentials, session keys and audio files are never included. Enable separately on each device.\n\nStatus: ${if(enabled)PersonalSync.status else "Disabled"}")
+            .setMessage("Replay stores compressed incremental JSON records in your Telegram Saved Messages: configuration, selected sources, favorites, playlists, listening history, counts and podcast positions. It is not end-to-end encrypted. Telegram credentials, session keys and audio files are never included. Enable separately on each device.\n\nStatus: ${if(enabled)PersonalSync.status else "Disabled"}")
             .setNeutralButton(if(enabled)"Disable" else "Enable"){_,_->PersonalSync.enable(!enabled)}
             .setPositiveButton(if(enabled)"Sync now" else "Close"){_,_->if(enabled){PersonalSync.request(true);Toast.makeText(this,"Account sync requested",Toast.LENGTH_SHORT).show()}}
             .setNegativeButton("Cancel",null).show()
@@ -331,8 +348,8 @@ class MainActivity:ComponentActivity(){
         }.setNegativeButton("Close",null).show()
     }
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
-    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
-    override fun onPause(){foreground=false;handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Telegram.activityPaused();PersonalSync.request(true);super.onPause()}
+    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
+    override fun onPause(){foreground=false;handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request(true);super.onPause()}
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){super.onActivityResult(requestCode,resultCode,data);if(requestCode==718)updater.permissionResult()}
     override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
 }

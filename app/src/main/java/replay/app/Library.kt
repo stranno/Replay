@@ -13,7 +13,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 class ReplayApp : Application() {
-    override fun onCreate() { super.onCreate(); Library.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init() }
+    override fun onCreate() { super.onCreate(); Library.init(this); Lyrics.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init() }
 }
 data class Source(val chat: Long, val name: String, val checkpoint: Long, val cursor: Long, val high: Long)
 data class Track(val account: Long, val chat: Long, val message: Long, val topic: Long, val playlist: String,

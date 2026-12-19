@@ -32,13 +32,21 @@ object PersonalStore {
     fun changed(){listeners.forEach{runCatching{it()}}}
     fun init(c:Context){
         context=c.applicationContext
-        dbHelper=object:SQLiteOpenHelper(context,"personal.db",null,1){
+        dbHelper=object:SQLiteOpenHelper(context,"personal.db",null,2){
             override fun onCreate(db:SQLiteDatabase){
                 db.execSQL("CREATE TABLE records(account INTEGER NOT NULL,k TEXT NOT NULL,updated INTEGER NOT NULL,device TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(account,k))")
+                createSyncTables(db)
             }
-            override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=error("Unsupported personal schema")
+            override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+                if(oldVersion<2)createSyncTables(db)
+            }
         }
         dbHelper.setWriteAheadLoggingEnabled(true)
+    }
+    private fun createSyncTables(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE sync_outbox(account INTEGER NOT NULL,k TEXT NOT NULL,updated INTEGER NOT NULL,device TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(account,k))")
+        db.execSQL("CREATE TABLE sync_seen(account INTEGER NOT NULL,token TEXT NOT NULL,PRIMARY KEY(account,token))")
+        db.execSQL("CREATE TABLE sync_seed(account INTEGER PRIMARY KEY)")
     }
     private val db get()=dbHelper.writableDatabase
     @Synchronized fun device():String {
@@ -66,11 +74,54 @@ object PersonalStore {
         if(account==0L)return
         val old=record(account,key)
         if(old?.value?.toString()==value.toString())return
-        upsert(account,PersonalRecord(key,maxOf(at,(old?.updated?:0L)+1),device(),value))
+        val r=PersonalRecord(key,maxOf(at,(old?.updated?:0L)+1),device(),value)
+        val d=db;d.beginTransaction()
+        try{
+            upsert(account,r)
+            d.execSQL("INSERT OR REPLACE INTO sync_outbox VALUES(?,?,?,?,?)",arrayOf(account,r.key,r.updated,r.device,r.value.toString()))
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
     }
     @Synchronized fun merge(account:Long,records:List<PersonalRecord>){
         val d=db;d.beginTransaction()
         try{records.forEach{upsert(account,it)};d.setTransactionSuccessful()}finally{d.endTransaction()}
+    }
+    @Synchronized fun seedOutbox(a:Long){
+        val d=db;d.beginTransaction()
+        try{
+            val seeded=d.rawQuery("SELECT 1 FROM sync_seed WHERE account=?",arrayOf("$a")).use{it.moveToFirst()}
+            if(!seeded){
+                d.execSQL("INSERT OR IGNORE INTO sync_outbox SELECT * FROM records WHERE account=?",arrayOf(a))
+                d.execSQL("INSERT INTO sync_seed VALUES(?)",arrayOf(a))
+            }
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
+    }
+    fun seen(a:Long,token:String)=db.rawQuery("SELECT 1 FROM sync_seen WHERE account=? AND token=?",arrayOf("$a",token)).use{it.moveToFirst()}
+    fun pending(a:Long):List<PersonalRecord> = db.rawQuery("SELECT k,updated,device,value FROM sync_outbox WHERE account=? ORDER BY updated,k LIMIT 512",arrayOf("$a")).use{c->
+        buildList{
+            var bytes=0L
+            while(c.moveToNext()){
+                val raw=c.getString(3);bytes+=raw.toByteArray(Charsets.UTF_8).size+1024L
+                if(bytes>4L*1024*1024&&isNotEmpty())break
+                add(PersonalRecord(c.getString(0),c.getLong(1),c.getString(2),JSONObject(raw)))
+            }
+        }
+    }
+    fun pendingCount(a:Long)=db.rawQuery("SELECT count(*) FROM sync_outbox WHERE account=?",arrayOf("$a")).use{it.moveToFirst();it.getInt(0)}
+    @Synchronized fun receive(a:Long,token:String,records:List<PersonalRecord>,acknowledge:Boolean){
+        val d=db;d.beginTransaction()
+        try{
+            records.forEach{r->
+                upsert(a,r)
+                // Never acknowledge a newer local edit while an older upload was in flight.
+                if(acknowledge)d.execSQL("DELETE FROM sync_outbox WHERE account=? AND k=? AND updated=? AND device=?",arrayOf(a,r.key,r.updated,r.device))
+                // No need to publish a local version already superseded by a remote winner.
+                d.execSQL("DELETE FROM sync_outbox WHERE account=? AND k=? AND (updated<? OR (updated=? AND device<?))",arrayOf(a,r.key,r.updated,r.updated,r.device))
+            }
+            d.execSQL("INSERT OR IGNORE INTO sync_seen VALUES(?,?)",arrayOf(a,token))
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
     }
     fun current(account:Long)=cached.let{if(it.first==account)it.second else PersonalView()}
     fun ensure(account:Long)=cached.let{if(it.first==account)it.second else reload(account)}

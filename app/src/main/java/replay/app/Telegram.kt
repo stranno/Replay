@@ -104,6 +104,7 @@ object Telegram {
             LiveIndex.accept(obj)
             if(obj is TdApi.UpdateChatLastMessage && obj.lastMessage==null && accountId!=0L) notifyGap(obj.chatId)
             if(obj is TdApi.UpdateConnectionState){val was=isConnected();connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName);if(was!=isConnected())notifyAuth()}
+            if(obj is TdApi.UpdateMessageSendSucceeded)PersonalSync.sent(obj.message)
             if(obj is TdApi.UpdateFile){FileWakeups.signal(obj.file.id);if(Diagnostics.enabled)Diagnostics.file(obj.file)}
             if(obj is TdApi.UpdateAuthorizationState){
                 auth=obj.authorizationState;authError=null

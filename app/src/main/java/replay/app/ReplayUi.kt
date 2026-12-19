@@ -28,6 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -96,6 +103,10 @@ internal interface ReplayActions {
     fun diagnostics()
     fun updates()
     fun personalSync()
+    fun lyricsSettings()
+    fun showLyrics(key:String?)
+    fun fetchLyrics(key:String)
+    fun adjustLyrics(key:String,delta:Long,reset:Boolean=false)
     fun trackOptions(track:Track,playlist:String?)
     fun playlistOptions(id:String?)
     fun sortSongs(sort:Int)
@@ -186,6 +197,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         var sort by remember{mutableIntStateOf(state.songSort)}
         LaunchedEffect(state.songSort){if(detail==null)sort=state.songSort}
         var full by remember{mutableStateOf(false)}
+        var lyrics by remember{mutableStateOf(false)}
         var queue by remember{mutableStateOf(false)}
         var menu by remember{mutableStateOf(false)}
         var themeDialog by remember{mutableStateOf(false)}
@@ -193,6 +205,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
             when {
                 state.picker!=null -> actions.closeSources()
                 queue -> {queue=false;actions.showQueue(false)}
+                lyrics -> lyrics=false
                 full -> full=false
                 detail!=null -> {detail=sourceParent;sourceParent=null;query=""}
                 else -> {tab="Home";query=""}
@@ -201,7 +214,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         fun open(s:BrowseSelection){sourceParent=detail?.takeIf{it.kind=="source"&&s.kind=="topic"};detail=s;query="";sort=if(s.kind=="topic")3 else state.songSort}
         fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=state.songSort}
         fun showQueue(){queue=true;actions.showQueue(true)}
-        BackHandler(enabled=state.picker!=null||queue||full||detail!=null||tab!="Home"){back()}
+        BackHandler(enabled=state.picker!=null||queue||lyrics||full||detail!=null||tab!="Home"){back()}
         val sourceNames=remember(state.sources){state.sources.associate{it.chat to it.name}}
         val tracks=state.tracks
         val personal=state.personal
@@ -224,7 +237,8 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
             when {
                 state.picker!=null -> SourcePicker(state.picker!!,actions)
                 queue -> QueueScreen(state,actions,onBack={back()})
-                full -> FullPlayer(state,actions,onBack={back()},onQueue={showQueue()})
+                lyrics -> LyricsScreen(state,actions,onBack={back()})
+                full -> FullPlayer(state,actions,onBack={back()},onQueue={showQueue()},onLyrics={lyrics=true})
                 else -> Column(Modifier.fillMaxSize()){
                     Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                         if(detail!=null)GlyphButton("back","Back"){back()}
@@ -238,6 +252,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                                 DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
                                 DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})
                                 DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
                                 DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
                                 DropdownMenuItem(text={Text("Updates")},onClick={menu=false;actions.updates()})
@@ -546,7 +561,7 @@ private fun MiniPlayer(state:ReplayUiState,actions:ReplayActions,onOpen:()->Unit
 private fun ratio(value:Long,duration:Long)=if(duration>0)(value.coerceIn(0,duration).toDouble()/duration).toFloat() else 0f
 
 @Composable
-private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,onQueue:()->Unit){
+private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,onQueue:()->Unit,onLyrics:()->Unit){
     val now=state.now
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
         Row(Modifier.fillMaxWidth().padding(top=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -555,6 +570,7 @@ private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit
                 Text("Now playing",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(now.track?.playlist.orEmpty(),style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
+            if(now.id.isNotEmpty())TextButton(onClick=onLyrics){Text("Lyrics")}
             now.track?.let{track->GlyphButton("more","Track options"){actions.trackOptions(track,null)}}
             GlyphButton("queue","Playback queue",enabled=now.queueSize>0,onClick=onQueue)
         }
@@ -623,6 +639,105 @@ private fun PlayerControls(now:NowUi,actions:ReplayActions,onQueue:()->Unit){
         }
         if(now.queueSize>0)OutlinedButton(onClick=onQueue,modifier=Modifier.fillMaxWidth()){
             Glyph("queue",MaterialTheme.colorScheme.primary,Modifier.size(20.dp));Spacer(Modifier.width(10.dp));Text("Queue · ${(now.index+1).coerceAtLeast(1)} / ${now.queueSize}")
+        }
+    }
+}
+@Composable
+private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->Unit){
+    val now=state.now
+    val revision by Lyrics.revision.collectAsState()
+    val key=now.id
+    DisposableEffect(key){actions.showLyrics(key.takeIf{it.isNotBlank()});onDispose{actions.showLyrics(null)}}
+    var data by remember(key){mutableStateOf(LyricUi())}
+    LaunchedEffect(key,revision){
+        data=withContext(Dispatchers.IO){if(key.isBlank())LyricUi(status="Nothing playing")else Lyrics.snapshot(key)}
+    }
+    val doc=data.lyrics
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+    var follow by remember(key){mutableStateOf(true)}
+    var settings by remember{mutableStateOf(false)}
+    val position=(now.position+data.offset).coerceAtLeast(0)
+    val active=doc?.active(position)?:-1
+    val colors=MaterialTheme.colorScheme
+    val connection=remember(key){
+        object:NestedScrollConnection{
+            override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
+                if(source==NestedScrollSource.UserInput&&available.y!=0f)follow=false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(key,active,follow){
+        if(follow&&active>=0)listState.animateScrollToItem((active-2).coerceAtLeast(0))
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically){
+            GlyphButton("down","Close lyrics",onClick=onBack)
+            Column(Modifier.weight(1f).padding(horizontal=8.dp)){
+                Text(now.title.ifBlank{"Lyrics"},style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(now.artist,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(data.source.isNotBlank()&&doc!=null)Text(data.source+" · "+when(doc.precision){2->"Word / syllable sync";1->"Line sync";else->"Plain text"},style=MaterialTheme.typography.labelSmall,color=colors.primary)
+            }
+            Box{
+                GlyphButton("more","Lyrics options"){settings=true}
+                DropdownMenu(expanded=settings,onDismissRequest={settings=false}){
+                    DropdownMenuItem(text={Text("Lyrics settings")},onClick={settings=false;actions.lyricsSettings()})
+                    if(data.canFetch)DropdownMenuItem(text={Text("Search providers again")},onClick={settings=false;actions.fetchLyrics(key)})
+                    if(doc!=null&&doc.precision>0){
+                        DropdownMenuItem(text={Text("Lyrics offset: ${data.offset} ms")},onClick={settings=false})
+                        DropdownMenuItem(text={Text("Earlier by 250 ms")},onClick={actions.adjustLyrics(key,250)})
+                        DropdownMenuItem(text={Text("Later by 250 ms")},onClick={actions.adjustLyrics(key,-250)})
+                        DropdownMenuItem(text={Text("Reset offset")},onClick={settings=false;actions.adjustLyrics(key,0,true)})
+                    }
+                }
+            }
+        }
+        if(doc==null||doc.lines.isEmpty()){
+            Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                Text(data.status,style=MaterialTheme.typography.bodyLarge,textAlign=TextAlign.Center)
+                if(data.canFetch)TextButton(onClick={actions.fetchLyrics(key)}){Text("Search online")}
+                TextButton(onClick={actions.lyricsSettings()}){Text("Lyrics settings")}
+            }
+        }else{
+            Box(Modifier.weight(1f).fillMaxWidth()){
+                LazyColumn(state=listState,modifier=Modifier.fillMaxSize().nestedScroll(connection),
+                    contentPadding=PaddingValues(horizontal=24.dp,vertical=52.dp),verticalArrangement=Arrangement.spacedBy(24.dp)){
+                    items(doc.lines.size,key={it}){i->
+                        val line=doc.lines[i];val selected=i==active
+                        val dim=if(doc.precision==0||selected)colors.onSurface else if(i<active)colors.onSurfaceVariant.copy(alpha=.55f) else colors.onSurfaceVariant
+                        val annotated=buildAnnotatedString{
+                            if(selected&&line.parts.isNotEmpty()){
+                                for(part in line.parts){
+                                    val passed=position>=part.start
+                                    withStyle(SpanStyle(color=if(passed)colors.primary else colors.onSurfaceVariant)){append(part.text)}
+                                }
+                            }else withStyle(SpanStyle(color=if(selected)colors.primary else dim)){append(line.text)}
+                        }
+                        Text(annotated,Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled=line.start>=0&&now.canSeek){follow=true;actions.seek(key,(line.start-data.offset).coerceAtLeast(0))},
+                            style=if(selected)MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
+                            fontWeight=if(selected)FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+                if(!follow&&doc.precision>0)Button(onClick={follow=true},modifier=Modifier.align(Alignment.BottomCenter).padding(10.dp)){Text("Return to current line")}
+            }
+        }
+        Surface(color=colors.surfaceContainer,modifier=Modifier.fillMaxWidth()){
+            Column(Modifier.padding(horizontal=16.dp,vertical=6.dp)){
+                var drag by remember(key){mutableStateOf<Float?>(null)}
+                Slider(value=drag?:ratio(now.position,now.duration),onValueChange={drag=it},onValueChangeFinished={
+                    drag?.let{if(now.duration>0)actions.seek(key,(it*now.duration.toDouble()).toLong())};drag=null
+                },enabled=now.canSeek&&now.duration>0)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                    Text(clock(now.position),style=MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        GlyphButton("previous","Previous track",enabled=now.canPrevious){actions.transport("previous")}
+                        FilledIconButton(onClick={actions.transport("play")},enabled=now.canPlay){Glyph(if(now.playing)"pause" else "play",colors.onPrimary,Modifier.size(24.dp))}
+                        GlyphButton("next","Next track",enabled=now.canNext){actions.transport("next")}
+                    }
+                    Text(clock(now.duration),style=MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }
