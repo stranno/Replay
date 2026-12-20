@@ -96,6 +96,7 @@ object PersonalSync {
         when(k.substringBefore(':')){
             "setting"->{val o=options.firstOrNull{settingKey(it)==k}?:error("Unknown setting");require(o.valid(v.get("value")))}
             "sources"->{require(k=="sources");sources(v)}
+            "eqprofile"->{EqProfileRecord.validate(k,v.getString("name"),v.getString("text"))}
             "favorite","podcast"->{require(PersonalStore.validTrack(a,suffix));require(v.get("on") is Boolean)}
             "position"->{require(PersonalStore.validTrack(a,suffix));require(v.getLong("ms") in 0..604800000L)}
             "bookmark"->{require(PersonalStore.validTrack(a,suffix));val positions=v.getJSONArray("positions");require(positions.length()<=100);for(i in 0 until positions.length())require(positions.getLong(i) in 0..604800000L)}
@@ -467,6 +468,10 @@ object PersonalSync {
                         editor.apply();changed=true
                     }
                 }
+            }
+            if(AudioOptions.mergeProfiles(a)){
+                changed=true
+                Diagnostics.event("Account sync: EQ profile definitions updated")
             }
             val selected=Library.sources(a).associate{it.chat to it.name}
             val selection=PersonalStore.record(a,"sources")

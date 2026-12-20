@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+- Adapt the phone UI to usable window dimensions and Android WindowManager folding features: full-width library, library/player, player/lyrics and player/queue layouts, optional expanded lyrics and navigation rail on wider windows. Respect separating hinges and retain compact navigation on narrow screens. Dedicated tabletop layouts are deferred.
+- Keep browse, player, lyric and queue view state across resizing and use the existing media session, without changing audio buffering. Add dimensions, pane mode and fold information to DBG.
+- Synchronize named EQ definitions through existing personal batches. Migrate local definitions without changing device-local activation, chosen output, clipping protection, balance or compression. Validate names, stable keys and filter text. Upgrade all syncing clients before exchanging these new records.
+- Add host layout geometry, EQ validation, merge and local-effect isolation regression tests.
+
 ## 0.5.4
 - Recognize Telegram-normalized personal and lyric document filenames, including the observed shortened digest in the filename. Verify the full payload digest; reconcile recent Saved Messages and existing batches after upgrade. Avoid repeating a send when its exact caption is visible but the document is unrecognized.
 - Confirm outstanding personal uploads, report recognized document and unique batch counts, and verify candidate payloads and record coverage before pruning. Keep a preceding document and retain unrelated or unverified messages.

@@ -24,8 +24,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.catch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -159,6 +170,10 @@ internal fun ReplayTheme(state:ReplayUiState,content:@Composable ()->Unit){
 }
 
 private data class BrowseSelection(val kind:String,val value:String,val title:String)
+private val selectionSaver=listSaver<BrowseSelection?,String>(
+    save={it?.let{listOf(it.kind,it.value,it.title)}?:emptyList()},
+    restore={if(it.size==3)BrowseSelection(it[0],it[1],it[2])else null}
+)
 private data class MusicGroup(val selection:BrowseSelection,val tracks:List<Track>)
 private fun albumKey(t:Track)=t.artist.trim().lowercase(Locale.ROOT)+"\u0000"+t.album.trim().lowercase(Locale.ROOT)
 private fun genres(t:Track)=t.genre.split(';').map{it.trim()}.filter{it.isNotBlank()}
@@ -196,31 +211,46 @@ private fun clock(ms:Long):String {
 @Composable
 internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
     ReplayTheme(state){
-        var tab by remember{mutableStateOf("Home")}
-        var detail by remember{mutableStateOf<BrowseSelection?>(null)}
-        var sourceParent by remember{mutableStateOf<BrowseSelection?>(null)}
-        var query by remember{mutableStateOf("")}
-        var collection by remember{mutableStateOf("album")}
-        var sort by remember{mutableIntStateOf(state.songSort)}
+        var tab by rememberSaveable{mutableStateOf("Home")}
+        var detail by rememberSaveable(stateSaver=selectionSaver){mutableStateOf<BrowseSelection?>(null)}
+        var sourceParent by rememberSaveable(stateSaver=selectionSaver){mutableStateOf<BrowseSelection?>(null)}
+        var query by rememberSaveable{mutableStateOf("")}
+        var collection by rememberSaveable{mutableStateOf("album")}
+        var sort by rememberSaveable{mutableIntStateOf(state.songSort)}
         LaunchedEffect(state.songSort){if(detail==null)sort=state.songSort}
-        var full by remember{mutableStateOf(false)}
-        var lyrics by remember{mutableStateOf(false)}
-        var queue by remember{mutableStateOf(false)}
+        var full by rememberSaveable{mutableStateOf(false)}
+        var lyrics by rememberSaveable{mutableStateOf(false)}
+        var queue by rememberSaveable{mutableStateOf(false)}
+        var lyricsExpanded by rememberSaveable{mutableStateOf(false)}
+        val holder=rememberSaveableStateHolder()
+        val activity=LocalContext.current as? Activity
+        var fold by remember(activity){mutableStateOf<FoldingFeature?>(null)}
+        var origin by remember{mutableStateOf(Offset.Zero)}
+        LaunchedEffect(activity){
+            if(activity!=null)WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).catch{fold=null}.collect{info->
+                fold=info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+            }
+        }
+        LaunchedEffect(queue){actions.showQueue(queue)}
+        val activeId by remember(state){derivedStateOf{state.now.id}}
+        val lyricKey=activeId.takeIf{lyrics&&!queue&&state.picker==null&&it.isNotBlank()}
+        DisposableEffect(lyricKey){actions.showLyrics(lyricKey);onDispose{actions.showLyrics(null)}}
         var menu by remember{mutableStateOf(false)}
         var themeDialog by remember{mutableStateOf(false)}
+        fun browseBack(){detail=sourceParent;sourceParent=null;query="";sort=if(detail?.kind=="topic")3 else state.songSort}
         fun back(){
             when {
                 state.picker!=null -> actions.closeSources()
-                queue -> {queue=false;actions.showQueue(false)}
-                lyrics -> lyrics=false
+                queue -> queue=false
+                lyrics -> {lyrics=false;lyricsExpanded=false}
                 full -> full=false
-                detail!=null -> {detail=sourceParent;sourceParent=null;query=""}
+                detail!=null -> browseBack()
                 else -> {tab="Home";query=""}
             }
         }
         fun open(s:BrowseSelection){sourceParent=detail?.takeIf{it.kind=="source"&&s.kind=="topic"};detail=s;query="";sort=if(s.kind=="topic")3 else state.songSort}
         fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=state.songSort}
-        fun showQueue(){queue=true;actions.showQueue(true)}
+        fun showQueue(){queue=true}
         BackHandler(enabled=state.picker!=null||queue||lyrics||full||detail!=null||tab!="Home"){back()}
         val sourceNames=remember(state.sources){state.sources.associate{it.chat to it.name}}
         val tracks=state.tracks
@@ -241,68 +271,135 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
             }
         }
         Surface(modifier=Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background){
-            when {
-                state.picker!=null -> SourcePicker(state.picker!!,actions)
-                queue -> QueueScreen(state,actions,onBack={back()})
-                lyrics -> LyricsScreen(state,actions,onBack={back()})
-                full -> FullPlayer(state,actions,onBack={back()},onQueue={showQueue()},onLyrics={lyrics=true})
-                else -> Column(Modifier.fillMaxSize()){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
-                        if(detail!=null)GlyphButton("back","Back"){back()}
-                        Column(Modifier.weight(1f)){
-                            Text(detail?.let{d->if(d.kind=="saved")state.personal.playlists.firstOrNull{it.id==d.value}?.name?:d.title else d.title}?:if(tab=="Home")"Replay" else tab,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            Text(if(detail!=null)"${filtered.size} tracks" else "${tracks.size} tracks · ${state.sources.size} sources",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned{origin=it.positionInWindow()}){
+                val density=LocalDensity.current.density
+                val feature=fold
+                val separating=feature?.let{it.isSeparating||it.occlusionType==FoldingFeature.OcclusionType.FULL}==true
+                val vertical=separating&&feature?.orientation==FoldingFeature.Orientation.VERTICAL
+                val horizontal=separating&&feature?.orientation==FoldingFeature.Orientation.HORIZONTAL
+                val start=if(vertical)feature!!.bounds.left-origin.x else if(horizontal)feature!!.bounds.top-origin.y else 0f
+                val end=if(vertical)feature!!.bounds.right-origin.x else if(horizontal)feature!!.bounds.bottom-origin.y else 0f
+                val w=maxWidth.value.toInt();val h=maxHeight.value.toInt()
+                val wantSplit=state.picker==null&&(queue||lyrics&&!lyricsExpanded||full&&!lyrics||vertical&&!lyricsExpanded&&activeId.isNotBlank())
+                val layout=AdaptiveLayoutPolicy.assess(w,h,vertical,horizontal,kotlin.math.floor(start/density).toInt(),kotlin.math.ceil(end/density).toInt(),wantSplit)
+                val dual=layout.split()
+                val canSplit=dual||(lyricsExpanded&&AdaptiveLayoutPolicy.assess(w,h,vertical,horizontal,kotlin.math.floor(start/density).toInt(),kotlin.math.ceil(end/density).toInt(),true).split())
+                val mode=when{
+                    state.picker!=null->"sources"
+                    queue->if(dual)"player+queue" else "queue"
+                    lyrics->if(dual)"player+lyrics" else "lyrics"
+                    dual->"library+player"
+                    full->"player"
+                    else->"library"
+                }
+                val rail=layout.rail()&&!dual
+                val foldLabel=feature?.let{"${it.orientation} / ${it.state} / separating ${it.isSeparating} / ${it.bounds.toShortString()} px"}?:"none reported"
+                val paneLabel=if(dual)"${layout.left}+${layout.gap}+${layout.right} dp" else "${layout.width}×${layout.height} dp at ${layout.x},${layout.y}"
+                LaunchedEffect(w,h,mode,rail,foldLabel,paneLabel){Diagnostics.layout("$w×$h dp | $mode | $paneLabel | ${if(rail&&mode=="library")"rail" else "no rail"} | fold: $foldLabel")}
+                val tabs=listOf("Home" to "home","Songs" to "music","Collections" to "albums","Sources" to "folder")
+                val libraryPane:@Composable ()->Unit={
+                  holder.SaveableStateProvider("library"){
+                    Row(Modifier.fillMaxSize()){
+                        if(rail)NavigationRail(containerColor=MaterialTheme.colorScheme.surfaceContainer){
+                            for((label,icon) in tabs)NavigationRailItem(selected=tab==label,onClick={changeTab(label)},icon={Glyph(icon,MaterialTheme.colorScheme.onSurface)},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
                         }
-                        GlyphButton("sync","Synchronize library",enabled=state.loaded&&state.sources.isNotEmpty()){actions.sync()}
-                        Box{
-                            GlyphButton("more","More options"){menu=true}
-                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                                DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
-                                DropdownMenuItem(text={Text("Quality: "+state.quality)},onClick={menu=false;actions.quality()})
-                                DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
-                                DropdownMenuItem(text={Text("Audio processing")},onClick={menu=false;actions.audio()})
-                                DropdownMenuItem(text={Text("Advanced playback")},onClick={menu=false;actions.advanced()})
-                                DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})
-                                DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
-                                DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
-                                DropdownMenuItem(text={Text("Updates")},onClick={menu=false;actions.updates()})
-                            }
-                        }
-                    }
-                    if(state.status.isNotBlank()&&state.status!="Library synchronized"&&state.status!="${tracks.size} tracks"){
-                        Text(state.status,Modifier.padding(horizontal=20.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()){
-                        when {
-                            !state.loaded -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
-                            state.sources.isEmpty()&&tab!="Home"&&detail==null -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
-                            detail?.kind=="history" -> HistoryScreen(state,actions)
-                            detail!=null -> {
-                                val topicGroups=remember(tracks,detail,sourceNames){if(detail?.kind=="source")groups(tracks.filter{matches(it,detail)},"topic",sourceNames).filter{it.tracks.first().topic!=0L}else emptyList()}
-                                Column(Modifier.fillMaxSize()){
-                                    if(detail?.kind=="saved")TextButton(onClick={actions.playlistOptions(detail?.value)}){Text("Manage playlist")}
-                                    Box(Modifier.weight(1f)){TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions,topicGroups,{open(it)},detail?.kind,detail?.value)}
+                        Column(Modifier.weight(1f).fillMaxHeight()){
+                            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                                if(detail!=null)GlyphButton("back","Back to library"){browseBack()}
+                                Column(Modifier.weight(1f)){
+                                    Text(detail?.let{d->if(d.kind=="saved")state.personal.playlists.firstOrNull{it.id==d.value}?.name?:d.title else d.title}?:if(tab=="Home")"Replay" else tab,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    Text(if(detail!=null)"${filtered.size} tracks" else "${tracks.size} tracks · ${state.sources.size} sources",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                            }
-                            tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it;actions.sortSongs(it)},state,actions)
-                            tab=="Sources" -> SourcesScreen(state,onManage={actions.openSources()},onOpen={open(it)})
-                            tab=="Collections" -> {
-                                val musicGroups=remember(tracks,collection,sourceNames){groups(tracks,collection,sourceNames)}
-                                Column(Modifier.fillMaxSize()){
-                                    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                                        items(listOf("album" to "Albums","artist" to "Artists","genre" to "Genres","topic" to "Topics")){(id,label)->FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})}
+                                GlyphButton("sync","Synchronize library",enabled=state.loaded&&state.sources.isNotEmpty()){actions.sync()}
+                                Box{
+                                    GlyphButton("more","More options"){menu=true}
+                                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                        DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
+                                        DropdownMenuItem(text={Text("Quality: "+state.quality)},onClick={menu=false;actions.quality()})
+                                        DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                        DropdownMenuItem(text={Text("Audio processing")},onClick={menu=false;actions.audio()})
+                                        DropdownMenuItem(text={Text("Advanced playback")},onClick={menu=false;actions.advanced()})
+                                        DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})
+                                        DropdownMenuItem(text={Text("Account sync")},onClick={menu=false;actions.personalSync()})
+                                        DropdownMenuItem(text={Text("DBG")},onClick={menu=false;actions.diagnostics()})
+                                        DropdownMenuItem(text={Text("Updates")},onClick={menu=false;actions.updates()})
                                     }
-                                    if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Album and artist tags appear as the metadata index progresses. Open Sync for progress and network settings.")
-                                    else CollectionGrid(musicGroups,state.artRevision,{open(it)})
                                 }
                             }
-                            else -> HomeScreen(state,sourceNames,{changeTab("Songs")},{changeTab("Sources")},{open(it)},actions)
+                            if(state.status.isNotBlank()&&state.status!="Library synchronized"&&state.status!="${tracks.size} tracks"){
+                                Text(state.status,Modifier.padding(horizontal=20.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                            Box(Modifier.weight(1f).fillMaxWidth()){
+                                when {
+                                    !state.loaded -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
+                                    state.sources.isEmpty()&&tab!="Home"&&detail==null -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
+                                    detail?.kind=="history" -> HistoryScreen(state,actions)
+                                    detail!=null -> {
+                                        val topicGroups=remember(tracks,detail,sourceNames){if(detail?.kind=="source")groups(tracks.filter{matches(it,detail)},"topic",sourceNames).filter{it.tracks.first().topic!=0L}else emptyList()}
+                                        Column(Modifier.fillMaxSize()){
+                                            if(detail?.kind=="saved")TextButton(onClick={actions.playlistOptions(detail?.value)}){Text("Manage playlist")}
+                                            Box(Modifier.weight(1f)){TrackScreen(filtered,query,{query=it},sort,{sort=it},state,actions,topicGroups,{open(it)},detail?.kind,detail?.value)}
+                                        }
+                                    }
+                                    tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it;actions.sortSongs(it)},state,actions)
+                                    tab=="Sources" -> SourcesScreen(state,onManage={actions.openSources()},onOpen={open(it)})
+                                    tab=="Collections" -> {
+                                        val musicGroups=remember(tracks,collection,sourceNames){groups(tracks,collection,sourceNames)}
+                                        Column(Modifier.fillMaxSize()){
+                                            LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                                items(listOf("album" to "Albums","artist" to "Artists","genre" to "Genres","topic" to "Topics")){(id,label)->FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})}
+                                            }
+                                            if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Album and artist tags appear as the metadata index progresses. Open Sync for progress and network settings.")
+                                            else CollectionGrid(musicGroups,state.artRevision,{open(it)})
+                                        }
+                                    }
+                                    else -> HomeScreen(state,sourceNames,{changeTab("Songs")},{changeTab("Sources")},{open(it)},actions)
+                                }
+                            }
+                            if(!dual)MiniPlayer(state,actions,onOpen={if(state.now.id.isNotEmpty())full=true},onQueue={showQueue()})
+                            if(!rail)NavigationBar(containerColor=MaterialTheme.colorScheme.surfaceContainer,tonalElevation=0.dp){
+                                for((label,icon) in tabs){
+                                    NavigationBarItem(selected=tab==label,onClick={changeTab(label)},icon={Glyph(icon,MaterialTheme.colorScheme.onSurface)},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
+                                }
+                            }
                         }
                     }
-                    MiniPlayer(state,actions,onOpen={if(state.now.id.isNotEmpty())full=true},onQueue={showQueue()})
-                    NavigationBar(containerColor=MaterialTheme.colorScheme.surfaceContainer,tonalElevation=0.dp){
-                        for((label,icon) in listOf("Home" to "home","Songs" to "music","Collections" to "albums","Sources" to "folder")){
-                            NavigationBarItem(selected=tab==label,onClick={changeTab(label)},icon={Glyph(icon,MaterialTheme.colorScheme.onSurface)},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})
+                  }
+                }
+                val playerPane:@Composable ()->Unit={
+                    holder.SaveableStateProvider("player"){
+                        FullPlayer(state,actions,onBack={if(queue||lyrics){queue=false;lyrics=false;lyricsExpanded=false;full=false}else full=false},
+                            onQueue={lyrics=false;lyricsExpanded=false;queue=true},onLyrics={queue=false;lyrics=true;lyricsExpanded=false},
+                            embedded=dual,hideClose=dual&&vertical&&!queue&&!lyrics)
+                    }
+                }
+                val lyricsPane:@Composable ()->Unit={
+                    holder.SaveableStateProvider("lyrics"){
+                        LyricsScreen(state,actions,onBack={back()},embedded=dual,
+                            onExpand=if(canSplit){{lyricsExpanded=!lyricsExpanded}}else null,
+                            expanded=lyricsExpanded)
+                    }
+                }
+                val queuePane:@Composable ()->Unit={
+                    holder.SaveableStateProvider("queue"){QueueScreen(state,actions,onBack={back()},embedded=dual)}
+                }
+                Box(Modifier.absoluteOffset(layout.x.dp,layout.y.dp).width(layout.width.dp).height(layout.height.dp).clipToBounds(),contentAlignment=Alignment.TopStart){
+                    if(dual){
+                        val playerFirst=queue||lyrics
+                        Box(Modifier.width(layout.left.dp).fillMaxHeight()){
+                            if(playerFirst)playerPane() else libraryPane()
+                        }
+                        if(layout.gap>0)Box(Modifier.absoluteOffset(x=layout.left.dp).width(layout.gap.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                        Box(Modifier.absoluteOffset(x=(layout.left+layout.gap).dp).width(layout.right.dp).fillMaxHeight()){
+                            when{queue->queuePane();lyrics->lyricsPane();else->playerPane()}
+                        }
+                    }else{
+                        when {
+                            state.picker!=null -> SourcePicker(state.picker!!,actions)
+                            queue -> queuePane()
+                            lyrics -> lyricsPane()
+                            full -> playerPane()
+                            else -> libraryPane()
                         }
                     }
                 }
@@ -571,11 +668,11 @@ private fun MiniPlayer(state:ReplayUiState,actions:ReplayActions,onOpen:()->Unit
 private fun ratio(value:Long,duration:Long)=if(duration>0)(value.coerceIn(0,duration).toDouble()/duration).toFloat() else 0f
 
 @Composable
-private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,onQueue:()->Unit,onLyrics:()->Unit){
+private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,onQueue:()->Unit,onLyrics:()->Unit,embedded:Boolean=false,hideClose:Boolean=false){
     val now=state.now
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
         Row(Modifier.fillMaxWidth().padding(top=8.dp),verticalAlignment=Alignment.CenterVertically){
-            GlyphButton("down","Close player",onClick=onBack)
+            if(!hideClose)GlyphButton(if(embedded)"back" else "down","Return to library",onClick=onBack)
             Column(Modifier.weight(1f).padding(horizontal=8.dp)){
                 Text("Now playing",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(now.track?.playlist.orEmpty(),style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -595,7 +692,10 @@ private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit
             }else{
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Spacer(Modifier.height(20.dp))
-                    PlayerArtwork(now,state.artRevision,actions,Modifier.widthIn(max=420.dp).fillMaxWidth().aspectRatio(1f))
+                    if(embedded){
+                        val artworkSize=minOf(maxWidth,420.dp,maxHeight*.48f)
+                        PlayerArtwork(now,state.artRevision,actions,Modifier.size(artworkSize))
+                    }else PlayerArtwork(now,state.artRevision,actions,Modifier.widthIn(max=420.dp).fillMaxWidth().aspectRatio(1f))
                     Spacer(Modifier.height(24.dp))
                     PlayerControls(now,actions,onQueue)
                 }
@@ -658,18 +758,17 @@ private fun PlayerControls(now:NowUi,actions:ReplayActions,onQueue:()->Unit){
     }
 }
 @Composable
-private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->Unit){
+private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->Unit,embedded:Boolean=false,onExpand:(()->Unit)?=null,expanded:Boolean=false){
     val now=state.now
     val revision by Lyrics.revision.collectAsState()
     val key=now.id
-    DisposableEffect(key){actions.showLyrics(key.takeIf{it.isNotBlank()});onDispose{actions.showLyrics(null)}}
     var data by remember(key){mutableStateOf(LyricUi())}
     LaunchedEffect(key,revision){
         data=withContext(Dispatchers.IO){if(key.isBlank())LyricUi(status="Nothing playing")else Lyrics.snapshot(key)}
     }
     val doc=data.lyrics
     val listState=androidx.compose.foundation.lazy.rememberLazyListState()
-    var follow by remember(key){mutableStateOf(true)}
+    var follow by rememberSaveable(key){mutableStateOf(true)}
     var settings by remember{mutableStateOf(false)}
     val position=(now.position+data.offset).coerceAtLeast(0)
     val active=doc?.active(position)?:-1
@@ -693,6 +792,7 @@ private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->U
                 Text(now.artist,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(data.source.isNotBlank()&&doc!=null)Text(data.source+" · "+when(doc.precision){2->"Word / syllable sync";1->"Line sync";else->"Plain text"},style=MaterialTheme.typography.labelSmall,color=colors.primary)
             }
+            if(onExpand!=null)TextButton(onClick=onExpand){Text(if(expanded)"Split" else "Full")}
             Box{
                 GlyphButton("more","Lyrics options"){settings=true}
                 DropdownMenu(expanded=settings,onDismissRequest={settings=false}){
@@ -737,7 +837,7 @@ private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->U
                 if(!follow&&doc.precision>0)Button(onClick={follow=true},modifier=Modifier.align(Alignment.BottomCenter).padding(10.dp)){Text("Return to current line")}
             }
         }
-        Surface(color=colors.surfaceContainer,modifier=Modifier.fillMaxWidth()){
+        if(!embedded)Surface(color=colors.surfaceContainer,modifier=Modifier.fillMaxWidth()){
             Column(Modifier.padding(horizontal=16.dp,vertical=6.dp)){
                 var drag by remember(key){mutableStateOf<Float?>(null)}
                 Slider(value=drag?:ratio(now.position,now.duration),onValueChange={drag=it},onValueChangeFinished={
@@ -757,7 +857,7 @@ private fun LyricsScreen(state:ReplayUiState, actions:ReplayActions,onBack:()->U
     }
 }
 @Composable
-private fun QueueScreen(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit){
+private fun QueueScreen(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit,embedded:Boolean=false){
     val index by remember{derivedStateOf{state.now.index}}
     val listState=androidx.compose.foundation.lazy.rememberLazyListState()
     val queue=state.queue
@@ -797,7 +897,7 @@ private fun QueueScreen(state:ReplayUiState,actions:ReplayActions,onBack:()->Uni
                 }
             }
         }
-        MiniPlayer(state,actions,onOpen=onBack,onQueue=onBack)
+        if(!embedded)MiniPlayer(state,actions,onOpen=onBack,onQueue=onBack)
     }
 }
 @Composable

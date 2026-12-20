@@ -12,13 +12,62 @@ import androidx.media3.exoplayer.ExoPlayer
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Output profiles are deliberately local to each phone: the same account
- * may use different speakers/headphones. Global playback options remain synced. */
+/** EQ definitions are account-scoped and synchronized. Selection, activation and
+ * output-dependent effects remain local to each phone. */
 internal object AudioOptions {
     private val p get()=Library.prefs()
     private val local get()=Library.app.getSharedPreferences("audio-profiles",Context.MODE_PRIVATE)
     val profile=AudioDsp.parse("")
     private const val DEFAULT="Default"
+    private val profilesLock=Any()
+    // Guard local edits while the sync worker is importing newer remote records.
+    private val pending=mutableMapOf<Pair<Long,String>,Long>()
+    private var editSerial=0L
+    private fun definitionsPrefs(a:Long):android.content.SharedPreferences{
+        if(a==0L)return local
+        val prefs=Library.app.getSharedPreferences("audio-profiles-$a",Context.MODE_PRIVATE)
+        // Migrate old device-local definitions only into the first authenticated account.
+        if(!local.contains("legacyAccount")){
+            val editor=prefs.edit()
+            for((k,v) in local.all){
+                if(k.startsWith("eq:")&&v is String&&runCatching{EqProfileRecord.validate(EqProfileRecord.key(k.removePrefix("eq:")),k.removePrefix("eq:"),v)}.isSuccess&&!prefs.contains(k))editor.putString(k,v)
+            }
+            editor.apply();local.edit().putLong("legacyAccount",a).apply()
+        }
+        return prefs
+    }
+    private fun definitions(a:Long):Map<String,String> = definitionsPrefs(a).all.mapNotNull{(k,v)->
+        if(k.startsWith("eq:")&&v is String)k.removePrefix("eq:") to v else null
+    }.toMap()
+    private fun recordValue(name:String,text:String)=JSONObject().put("name",name).put("text",text)
+    /** Called on PersonalStore.worker after remote merge, so legacy definitions
+     * only seed missing records. Imported profiles must not echo into the outbox. */
+    fun mergeProfiles(a:Long):Boolean{
+        val records=PersonalStore.eqProfiles(a)
+        val remoteNames=records.mapTo(hashSetOf()){it.value.getString("name")}
+        val seeds=mutableListOf<Pair<String,String>>()
+        var changed=false
+        synchronized(profilesLock){
+            if(a!=Telegram.accountId)return false
+            val prefs=definitionsPrefs(a)
+            for((name,text) in definitions(a)){
+                if(name !in remoteNames&&(a to name) !in pending)seeds.add(name to text)
+            }
+            val editor=prefs.edit()
+            for(r in records){
+                val name=r.value.getString("name");val text=r.value.getString("text")
+                if((a to name) !in pending&&prefs.getString("eq:$name",null)!=text){
+                    editor.putString("eq:$name",text);changed=true
+                }
+            }
+            if(changed)editor.apply()
+        }
+        for((name,text) in seeds)if(a==Telegram.accountId){
+            // A simultaneous edit will be queued after this task and win.
+            PersonalStore.put(a,EqProfileRecord.key(name),recordValue(name,text))
+        }
+        return changed
+    }
     fun route():String {
         val am=Library.app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if(Build.VERSION.SDK_INT<33)return DEFAULT
@@ -33,9 +82,30 @@ internal object AudioOptions {
     fun profileKey()=local.getString("selected","")?.takeIf{it.isNotBlank()}?:route()
     fun selected()=local.getString("selected","").orEmpty()
     fun select(key:String){local.edit().putString("selected",key).apply()}
-    fun names():List<String> = (listOf(DEFAULT,route())+local.all.keys.filter{it.startsWith("eq:")}.map{it.removePrefix("eq:")}).distinct().sorted()
-    fun text(key:String)=local.getString("eq:$key",null)?:local.getString("eq:$DEFAULT","").orEmpty()
-    fun save(key:String,text:String){require(key.isNotBlank()&&key.length<=128);AudioDsp.parse(text);local.edit().putString("eq:$key",text).apply()}
+    fun names():List<String> = synchronized(profilesLock){
+        (listOf(DEFAULT,route())+definitions(Telegram.accountId).keys+selected().takeIf{it.isNotBlank()}.orEmpty()).filter{it.isNotBlank()}.distinct().sorted()
+    }
+    fun text(key:String):String=synchronized(profilesLock){
+        val prefs=definitionsPrefs(Telegram.accountId)
+        prefs.getString("eq:$key",null)?:prefs.getString("eq:$DEFAULT","").orEmpty()
+    }
+    fun save(key:String,text:String){
+        val recordKey=EqProfileRecord.key(key)
+        EqProfileRecord.validate(recordKey,key,text)
+        val a=Telegram.accountId
+        synchronized(profilesLock){
+            definitionsPrefs(a).edit().putString("eq:$key",text).apply()
+            if(a!=0L){
+                val version=++editSerial;val identity=a to key
+                val at=System.currentTimeMillis()
+                pending[identity]=version
+                PersonalStore.worker.execute{
+                    try{PersonalStore.put(a,recordKey,recordValue(key,text),at)}
+                    finally{synchronized(profilesLock){if(pending[identity]==version)pending.remove(identity)}}
+                }
+            }
+        }
+    }
     fun enabled()=p.getBoolean("eqEnabled",false)
     fun protect()=p.getBoolean("protectClipping",true)
     fun balance()=p.getInt("audioBalance",0).coerceIn(-100,100)

@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.5.4.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.5.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -17,7 +17,7 @@ Personal Telegram music library for Android. **Development build: 0.5.4.** Repla
 ## Advanced audio and playback
 
 **More → Audio processing** enables optional ReplayGain (Track, Album or Automatic), a
-15-filter parametric EQ, per-output local profiles, preamp, clipping protection, stereo
+15-filter parametric EQ, synchronized named profile definitions, preamp, clipping protection, stereo
 balance and optional dynamic-range compression. Paste or import AutoEq's parametric
 Equalizer APO text export (PK, LS, HS, LP, HP filters); the editor also includes a 10-band
 template. Profiles are edited as text and do not require a separate equalizer application.
@@ -36,11 +36,28 @@ preferences, configurable backward/forward seek intervals, and optional short fa
 using the phone play/pause button. Smart shuffle biases collection shuffle away from recent
 tracks and adjacent same-artist tracks while preserving the existing collection queue. The current queue
 and position are periodically saved locally (up to 2,000 entries) and can be restored paused;
-standard shuffle order itself is not serialized. EQ profiles and output-dependent effects
-remain device-local. Update other syncing Replay installations before exchanging new settings
-and bookmark records. Media3's existing gapless playback path is retained; actual seamless
+standard shuffle order itself is not serialized. Named EQ profile definitions are account-scoped
+and synchronize via the existing personal batches; enablement, selected profile/output, clipping
+protection, balance and compression remain device-local. On first sync, legacy local definitions
+seed missing profiles; conflicting existing remote definitions win the initial migration. Later
+edits to the same named profile use the existing timestamp and device tie-break policy;
+different names merge independently. Update all syncing devices to 0.5.5 or later before
+exchanging EQ records: older clients cannot decode batches containing the new record type. Media3's existing gapless playback path is retained; actual seamless
 transitions depend on files/output and need device verification. True overlapping crossfade
 is not implemented in this release.
+
+## Adaptive layout
+
+Replay uses available window width and height in dp and Jetpack WindowManager folding features
+rather than specific phone models. Normal compact navigation and the full-width album grid
+remain available. Open the mini player on a wide window to show library and player side by side;
+open Lyrics or Queue to show player controls alongside that panel. Lyrics can expand to a
+single pane and keep its minimal transport controls. A navigation rail replaces bottom tabs
+in especially wide single-library windows. Separating hinges are respected; horizontal folds
+use the larger unobstructed region pending dedicated tabletop support. Fold and unfold without
+dispatching new playback or modifying the active queue. DBG reports content dimensions, pane
+sizes, navigation mode and reported folding feature. Device-specific fold reporting and real-device
+visual/rotation tests are still required.
 
 ## Lyrics
 
@@ -139,8 +156,8 @@ into a compressed full checkpoint when the snapshot fits the bounded compaction 
 4 MiB decoded); larger histories retain incremental batches. Only confirmed documents whose
 records were incorporated into a verified replacement are eligible for removal. Keep the current
 checkpoint and one preceding document (prefer the previous checkpoint); concurrent changes,
-legacy V1 snapshots and lyric documents remain independent. Upgrade all devices to 0.5.4 for
-the same publication policy. Disabling sync does not delete previously uploaded documents.
+legacy V1 snapshots and lyric documents remain independent. Upgrade all devices to 0.5.5 for
+the same publication policy and EQ profile records. Disabling sync does not delete previously uploaded documents.
 
 ### Personal lyrics cache (optional)
 

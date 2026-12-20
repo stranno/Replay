@@ -61,6 +61,9 @@ object PersonalStore {
     fun records(account:Long):List<PersonalRecord> = db.rawQuery("SELECT k,updated,device,value FROM records WHERE account=? ORDER BY k",arrayOf("$account")).use{c->
         buildList{while(c.moveToNext())add(PersonalRecord(c.getString(0),c.getLong(1),c.getString(2),JSONObject(c.getString(3))))}
     }
+    fun eqProfiles(account:Long):List<PersonalRecord> = db.rawQuery("SELECT k,updated,device,value FROM records WHERE account=? AND k LIKE 'eqprofile:%' ORDER BY k",arrayOf("$account")).use{c->
+        buildList{while(c.moveToNext())add(PersonalRecord(c.getString(0),c.getLong(1),c.getString(2),JSONObject(c.getString(3))))}
+    }
     fun record(account:Long,key:String):PersonalRecord? = db.rawQuery("SELECT updated,device,value FROM records WHERE account=? AND k=?",arrayOf("$account",key)).use{c->
         if(c.moveToFirst())PersonalRecord(key,c.getLong(0),c.getString(1),JSONObject(c.getString(2)))else null
     }

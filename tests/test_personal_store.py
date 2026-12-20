@@ -83,6 +83,22 @@ class PersonalStoreTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT value FROM records WHERE k='favorite:1/2/3'").fetchone()[0],'{"on":false}')
         self.assertEqual(self.db.execute("SELECT value FROM records WHERE k='play:unique'").fetchone()[0],'{"listened":25000}')
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM records WHERE account=2').fetchone()[0],0)
+    def test_eq_profile_definitions_merge_without_local_effects(self):
+        import hashlib, json
+        key='eqprofile:'+hashlib.sha256('Headphones'.encode()).hexdigest()
+        other='eqprofile:'+hashlib.sha256('Speakers'.encode()).hexdigest()
+        self.merge(1,key,100,'a',json.dumps({'name':'Headphones','text':'Preamp: -3 dB'}))
+        self.merge(2,key,150,'b',json.dumps({'name':'Headphones','text':'Preamp: -2 dB'}))
+        self.merge(1,other,110,'b',json.dumps({'name':'Speakers','text':''}))
+        self.merge(1,key,200,'b',json.dumps({'name':'Headphones','text':'Preamp: -5 dB'}))
+        self.merge(1,key,100,'a',json.dumps({'name':'Headphones','text':'Preamp: -3 dB'}))
+        rows=self.db.execute("SELECT value FROM records WHERE account=1 AND k LIKE 'eqprofile:%'").fetchall()
+        self.assertEqual({json.loads(v)['name']:json.loads(v)['text'] for (v,) in rows},{'Headphones':'Preamp: -5 dB','Speakers':''})
+        self.assertEqual(json.loads(self.db.execute("SELECT value FROM records WHERE account=2 AND k=?",(key,)).fetchone()[0])['text'],'Preamp: -2 dB')
+        self.assertNotIn('Option("playback","eqEnabled"',SYNC)
+        self.assertNotIn('Option("playback","protectClipping"',SYNC)
+        self.assertNotIn('Option("playback","audioBalance"',SYNC)
+        self.assertNotIn('Option("playback","audioCompression"',SYNC)
     def test_snapshot_option_allowlist(self):
         allowed=set(re.findall(r'Option\("([^"]+)","([^"]+)"',SYNC))
         self.assertEqual(allowed,{('session','uiTheme'),('session','uiDynamic'),('playback','complete'),('playback','eventWait'),('playback','qualityMode'),('playback','gainMode'),('playback','musicSpeed'),('playback','podcastSpeed'),('playback','musicSilence'),('playback','podcastSilence'),('playback','seekBack'),('playback','seekForward'),('playback','smartShuffle'),('playback','fadePause'),('playback','prefetch'),('playback','cacheMiB'),('playback','shuffle'),('playback','repeat'),('playback','songSort'),('playback','lyricsMode'),('playback','lyricsLyrically'),('updates','automatic'),('updates','stable'),('diagnostics','enabled')})

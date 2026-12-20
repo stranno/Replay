@@ -101,6 +101,8 @@ object Diagnostics {
         }
         eventLocked("Adaptive prefetch transfer: $action")
     }}
+    @Volatile private var layoutSummary="—"
+    fun layout(summary:String){if(layoutSummary!=summary){layoutSummary=summary;event("Layout: $summary")}}
     @Volatile private var recordingSummary="—"
     fun recordings(summary:String){recordingSummary=summary}
     fun cache(bytes:Long,count:Int){if(enabled)synchronized(lock){if(enabled){cacheBytes=bytes;cacheCount=count}}}
@@ -141,6 +143,7 @@ object Diagnostics {
             val f=files[currentId];val next=planned-plannedCurrent;val ready=next.count{files[it]?.complete==true}
             buildString{
                 appendLine("REPLAY ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | DBG")
+                appendLine("Layout: $layoutSummary")
                 appendLine("Quality: ${RecordingCatalog.label()} | $recordingSummary")
                 appendLine(PlaybackService.audioDebug())
                 appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")

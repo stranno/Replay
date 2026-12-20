@@ -69,7 +69,7 @@ class MainActivity:ComponentActivity(){
         ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
         Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener);PersonalStore.observe(personalListener)
         val f=MediaController.Builder(this,SessionToken(this,ComponentName(this,PlaybackService::class.java))).buildAsync();future=f
-        f.addListener({if(!isDestroyed)runCatching{controller=f.get();controller?.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){refreshNow();if(queueVisible&&events.contains(Player.EVENT_TIMELINE_CHANGED))refreshQueue()}});refreshNow()}},mainExecutor)
+        f.addListener({if(!isDestroyed)runCatching{controller=f.get();controller?.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){refreshNow();if(queueVisible&&events.contains(Player.EVENT_TIMELINE_CHANGED))refreshQueue()}});refreshNow();if(queueVisible)refreshQueue()}},mainExecutor)
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
         updater.autoCheck()
     }
@@ -148,6 +148,7 @@ class MainActivity:ComponentActivity(){
         screen="library";body.removeAllViews();header.visibility=View.GONE;status.visibility=View.GONE
         root.setPadding(0,0,0,0)
         val compose=ComposeView(this).apply{
+            id=R.id.replay_library_compose
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent { ReplayLibrary(ui, actions) }
         }
@@ -338,7 +339,7 @@ class MainActivity:ComponentActivity(){
         if(readyAccount==0L)return
         val account=readyAccount
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;val pad=(24*resources.displayMetrics.density).toInt();setPadding(pad,pad/2,pad,pad/2)}
-        val explanation=TextView(this).apply{text="Sync configuration, sources, playlists, favorites and listening history as compressed JSON in Telegram Saved Messages. Confirmed personal batches are consolidated automatically; unrelated messages and lyric documents are retained. Not end-to-end encrypted. No credentials or audio files."}
+        val explanation=TextView(this).apply{text="Sync configuration, EQ profile definitions, sources, playlists, favorites and listening history as compressed JSON in Telegram Saved Messages. Confirmed personal batches are consolidated automatically; unrelated messages and lyric documents are retained. EQ activation, selected output and effects remain local. Update all syncing devices to 0.5.5 or later. Not end-to-end encrypted. No credentials or audio files."}
         val sync=Switch(this).apply{text="Account synchronization";isChecked=PersonalSync.enabled()}
         val lyrics=Switch(this).apply{text="Personal lyrics cache";isChecked=LyricsCloud.configured();isEnabled=sync.isChecked}
         val hint=TextView(this).apply{text="Optional: group downloaded lyrics into compressed batches (up to 256 songs) and retrieve them on demand. Sync now also flushes smaller pending batches. Enable on each device. Clearing the local cache does not delete these documents."}
