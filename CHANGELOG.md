@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4
+- Recognize Telegram-normalized personal and lyric document filenames, including the observed shortened digest in the filename. Verify the full payload digest; reconcile recent Saved Messages and existing batches after upgrade. Avoid repeating a send when its exact caption is visible but the document is unrecognized.
+- Confirm outstanding personal uploads, report recognized document and unique batch counts, and verify candidate payloads and record coverage before pruning. Keep a preceding document and retain unrelated or unverified messages.
+- Reuse compatible TDLib UpdateFile snapshots during audio waits with bounded per-file subscriptions; retain initial queries, range/path/identity validation, periodic safety checks, timeout fallback and legacy polling. Buffering and prefetch parameters are unchanged. Report avoided GetFile calls, rejected updates and safety queries in DBG.
+- Add host regression tests for normalized file names, full digest, coverage, file update concurrency and compatible range checks.
+
 ## 0.5.3
 - Coalesce personal uploads, separate remote refresh from publication, and consolidate verified V2 batches into bounded checkpoints. Retain one prior document and never remove unrelated, legacy or lyric documents.
 - Resolve pending uploads through exact TDLib send confirmation, recent history and digest checks; show last scan, confirmed synchronization, upload and consolidation status. Pause account network work during playback.

@@ -38,6 +38,12 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"tests/PrefixTagsTest.java"),
                                      str(ROOT/"app/src/main/java/replay/app/SyncPolicy.java"),
                                      str(ROOT/"tests/SyncPolicyTest.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/PersonalDocumentNames.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/AudioEventPolicy.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/FileWakeups.java"),
+                                     str(ROOT/"tests/PersonalDocumentNamesTest.java"),
+                                     str(ROOT/"tests/AudioEventPolicyTest.java"),
+                                     str(ROOT/"tests/FileWakeupsTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.PrefixTagsTest"],check=True)
@@ -47,6 +53,9 @@ class LyricsTest(unittest.TestCase):
             subprocess.run(["java","-cp",output,"replay.app.AudioDspTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.SmartShuffleTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.SyncPolicyTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.PersonalDocumentNamesTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.AudioEventPolicyTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.FileWakeupsTest"],check=True)
 
 if __name__=="__main__":
     unittest.main()

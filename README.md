@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.5.3.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.4.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -123,7 +123,10 @@ Check for remote changes on connection/foreground and approximately every five m
 when playback is idle. Automatic uploads coalesce local changes for up to 30 minutes
 (large backlogs may publish earlier); **Sync now** requests an immediate idle-time refresh and upload.
 Playback, seeking and prefetch take priority. Pending uploads are checked via TDLib confirmation,
-recent Saved Messages history and exact batch identity, independently of search indexing. Each record merges by modification timestamp with a deterministic device
+recent Saved Messages history and exact batch identity, independently of search indexing.
+Recognize both canonical and Telegram-normalized filenames; the full caption digest and decoded
+account/record validation remain authoritative. The next sync after upgrade reconciles older batches;
+verify candidate content and record coverage against the confirmed checkpoint before deleting. Each record merges by modification timestamp with a deterministic device
 tie-break, so independent changes merge and a playback event is never counted twice. Concurrent
 edits to the same playlist or selected source set use the latest complete record. The local
 outbox coalesces repeated modifications to each record and acknowledges exact uploaded versions.
@@ -136,7 +139,7 @@ into a compressed full checkpoint when the snapshot fits the bounded compaction 
 4 MiB decoded); larger histories retain incremental batches. Only confirmed documents whose
 records were incorporated into a verified replacement are eligible for removal. Keep the current
 checkpoint and one preceding document (prefer the previous checkpoint); concurrent changes,
-legacy V1 snapshots and lyric documents remain independent. Upgrade all devices to 0.5.3 for
+legacy V1 snapshots and lyric documents remain independent. Upgrade all devices to 0.5.4 for
 the same publication policy. Disabling sync does not delete previously uploaded documents.
 
 ### Personal lyrics cache (optional)

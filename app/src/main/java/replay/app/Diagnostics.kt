@@ -53,7 +53,7 @@ object Diagnostics {
     private var resolvedCache="—";private var initialCache="—";private var initialFirst:Long?=null;private var openingCount=0
     private var diskReads=0L;private var diskBytes=0L;private var diskSeeks=0L
     private var indexSummary="—"
-    private var waitMode="—";private var waitQueries=0L;private var eventWakes=0L;private var fallbackWakes=0L;private var pollWakes=0L
+    private var waitMode="—";private var waitQueries=0L;private var eventWakes=0L;private var fallbackWakes=0L;private var pollWakes=0L;private var waitSafetyQueries=0L;private var waitEventsUsed=0L;private var waitEventsRejected=0L
     private var prefetchGate="—";private var prefetchBufferMs=0L;private var prefetchTarget=0
     private var prefetchStarts=0;private var prefetchSuspends=0;private var prefetchCancelFailures=0
     private data class FileState(val size:Long,val downloaded:Long,val prefix:Long,val offset:Long,val complete:Boolean,val at:Long,val speed:Double)
@@ -61,7 +61,7 @@ object Diagnostics {
     fun init(context:Context){enabled=context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false);if(enabled)synchronized(lock){lastCpuAt=now();lastCpu=Process.getElapsedCpuTime()}}
     fun toggle(context:Context,on:Boolean){synchronized(lock){resetLocked();enabled=on};context.getSharedPreferences("diagnostics",Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()}
     fun reset(){synchronized(lock){resetLocked()};Lyrics.resetDiagnostics();MetadataIndexer.resetDiagnostics();PlaybackService.resetAudioDiagnostics()}
-    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;lastPlayerError="—";decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceDetail="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
+    private fun resetLocked(){events.clear();samples.clear();files.clear();planned=emptySet();currentId=-1;currentSize=0;cacheBytes=null;cacheCount=null;plannedCurrent=-1;completeOpens=0;partialOpens=0;coldOpens=0;searchMs=null;searchCount=null;trackStart=0;seekStart=0;bufferStart=0;hadOutput=false;rebuffer=0;underruns=0;lastPlayerError="—";decoder="—";format="—";network="—";playerState="—";reads=0;bytes=0;waits=0;waitMs=0;seekReads=0;firstByte=null;requestMs=null;resolveMs=null;openMs=null;cacheKind="—";lastReady=null;lastOutput=null;lastSeek=null;lastCpuAt=now();lastCpu=Process.getElapsedCpuTime();originalName="—";originalFormat="—";sourceDetail="—";sourceKey="";resolvedCache="—";initialCache="—";initialFirst=null;openingCount=0;diskReads=0;diskBytes=0;diskSeeks=0;indexSummary="—";waitMode="—";waitQueries=0;eventWakes=0;fallbackWakes=0;pollWakes=0;waitSafetyQueries=0;waitEventsUsed=0;waitEventsRejected=0;prefetchGate="—";prefetchBufferMs=0;prefetchTarget=0;prefetchStarts=0;prefetchSuspends=0;prefetchCancelFailures=0}
     private fun eventLocked(message:String){if(events.size>=300)events.removeFirst();events.addLast("${now()} ms | $message")}
     fun event(message:String){if(enabled)synchronized(lock){if(enabled)eventLocked(message)}}
     private fun sampleLocked(name:String,ms:Long){if(ms<0)return;val q=samples.getOrPut(name){ArrayDeque()};if(q.size>=256)q.removeFirst();q.addLast(ms)}
@@ -79,7 +79,9 @@ object Diagnostics {
     fun physicalSeek(){if(enabled)synchronized(lock){if(enabled)diskSeeks++}}
     fun indexFinished(ok:Boolean,pages:Int,tracks:Int,ms:Long){if(enabled)synchronized(lock){if(enabled){indexSummary="${if(ok)"complete" else "paused"} / $pages pages / $tracks audio rows / $ms ms";sampleLocked("Library sync",ms);eventLocked("Index $indexSummary")}}}
     fun waitMode(eventDriven:Boolean){if(enabled)synchronized(lock){if(enabled)waitMode=if(eventDriven)"events + fallback" else "polling"}}
-    fun waitQuery(){if(enabled)synchronized(lock){if(enabled)waitQueries++}}
+    fun waitQuery(reason:String){if(enabled)synchronized(lock){if(enabled){waitQueries++;if(reason=="safety")waitSafetyQueries++}}}
+    fun waitEventUsed(){if(enabled)synchronized(lock){if(enabled)waitEventsUsed++}}
+    fun waitEventRejected(){if(enabled)synchronized(lock){if(enabled)waitEventsRejected++}}
     fun waitWake(kind:String){if(enabled)synchronized(lock){if(enabled)when(kind){"event"->eventWakes++;"fallback"->fallbackWakes++;"poll"->pollWakes++;else->Unit}}}
     fun waited(ms:Long){if(enabled)synchronized(lock){if(enabled){waits++;waitMs+=ms;sampleLocked("Data wait",ms);if(ms>=100)eventLocked("Data wait: $ms ms")}}}
     private fun fileLocked(f:TdApi.File){val t=now();val old=files[f.id];val n=f.local.downloadedSize;val dt=if(old==null)0 else t-old.at;val speed=if(old!=null&&dt>=100&&n>=old.downloaded)(n-old.downloaded)*1000.0/dt else old?.speed?:0.0;files[f.id]=FileState(f.size,n,f.local.downloadedPrefixSize,f.local.downloadOffset,f.local.isDownloadingCompleted,t,speed)}
@@ -159,6 +161,7 @@ object Diagnostics {
                 appendLine("Physical reads: $diskReads | bytes: ${mib(diskBytes)} | physical seeks: $diskSeeks")
                 appendLine("Data wait: $waitMode | configured: ${if(Library.prefs().getBoolean("eventWait",true))"events" else "polling"}")
                 appendLine("Wait GetFile calls: $waitQueries | event wakes: $eventWakes | fallback wakes: $fallbackWakes | poll wakes: $pollWakes")
+                appendLine("UpdateFile reused / GetFile avoided: $waitEventsUsed | rejected updates: $waitEventsRejected | safety queries: $waitSafetyQueries")
                 appendLine("Source opens: complete $completeOpens / partial $partialOpens / cold $coldOpens")
                 appendLine("Prefetch completed (observed): $ready / ${next.size}")
                 appendLine("Adaptive prefetch: $prefetchGate | buffer ${prefetchBufferMs} ms | target ${prefetchTarget/60} min | max 1 background download")

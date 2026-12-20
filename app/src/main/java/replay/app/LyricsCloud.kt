@@ -73,7 +73,7 @@ internal object LyricsCloud {
         val content=m.content as? TdApi.MessageDocument?:return null
         val parts=content.caption.text.split(' ')
         if(parts.size<4||!PersonalStore.validDevice(parts[1])||!digestPattern.matches(parts[2]))return null
-        if(content.document.fileName!="replay-lyrics-${parts[2]}.json.gz"||content.document.document.size !in 1L..MAX_ZIP.toLong())return null
+        if(!PersonalDocumentNames.lyrics(content.document.fileName,parts[2])||content.document.document.size !in 1L..MAX_ZIP.toLong())return null
         if(parts[0]==MARKER&&parts.size==4){
             val filter=runCatching{LyricBatchIndex.decode(parts[3])}.getOrNull()?:return null
             return Header(parts[1],parts[2],emptySet(),filter,content.document.document)
@@ -152,19 +152,22 @@ internal object LyricsCloud {
         if(pending!=null){
             val mid=p.getLong("pendingId",0)
             val pendingMessage=if(mid!=0L)runCatching{Telegram.call(TdApi.GetMessage(chat,mid)) as TdApi.Message}.getOrNull()else null
-            if(pendingMessage!=null&&pendingMessage.sendingState==null){
-                confirm(a,pendingMessage);if(p.getString("pendingHash",null)==null)return
+            var unrecognized=false
+            fun inspect(m:TdApi.Message):Boolean{
+                if(m.chatId!=chat||m.sendingState!=null)return false
+                val caption=(m.content as? TdApi.MessageDocument)?.caption?.text?:return false
+                if(!caption.startsWith("$MARKER $id $pending "))return false
+                val h=header(m)
+                if(h==null||h.hash!=pending||h.owner!=id){unrecognized=true;return false}
+                confirm(a,m)
+                return p.getString("pendingHash",null)==null
             }
+            if(pendingMessage!=null&&inspect(pendingMessage))return
             val recent=Telegram.call(TdApi.GetChatHistory(chat,0,0,100,false)) as TdApi.Messages
-            for(m in recent.messages){
-                val h=header(m)
-                if(h?.hash==pending&&h.owner==id){confirm(a,m);if(p.getString("pendingHash",null)==null)return}
-            }
-            search(a,chat,pending,{true}){m->
-                val h=header(m)
-                if(h?.hash==pending&&h.owner==id){confirm(a,m);false}else true
-            }
+            for(m in recent.messages)if(inspect(m))return
+            search(a,chat,pending,{true}){m->!inspect(m)}
             if(p.getString("pendingHash",null)==null)return
+            if(unrecognized){message="Telegram message found · unrecognized lyric document; upload not repeated";return}
             val state=pendingMessage?.sendingState
             if(state is TdApi.MessageSendingStatePending||
                (state !is TdApi.MessageSendingStateFailed&&System.currentTimeMillis()-p.getLong("pendingAt",0)<600000L)){

@@ -126,7 +126,8 @@ object PersonalSync {
         val scanTime=if(scanned==0L)"—" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(scanned))
         val sent=local(a).getLong("lastUpload",0)
         val upload=if(sent==0L)"No upload confirmed on this device"else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(sent))
-        return "${if(!Telegram.isConnected())"Waiting for Telegram connection" else status}\nLast scan: $scanTime\nLast sync: $time\nLast upload: $upload\nLast compaction: ${local(a).getInt("lastPruned",0)} documents removed"
+        val documentSummary=if(scanned==0L)"" else " · ${local(a).getInt("lastDocuments",0)} docs / ${local(a).getInt("lastBatches",0)} unique"
+        return "${if(!Telegram.isConnected())"Waiting for Telegram connection" else status}\nLast scan: $scanTime$documentSummary\nLast sync: $time\nLast upload: $upload\nLast compaction: ${local(a).getInt("lastPruned",0)} documents removed"
     }
     // Network publication/compaction is intentionally idle-only. No competition
     // with an active audio source, seeking, or adaptive prefetch.
@@ -199,7 +200,7 @@ object PersonalSync {
         val c=m.content as? TdApi.MessageDocument?:return null
         val parts=c.caption.text.split(' ')
         if(parts.size!=3||parts[0]!=MARKER||!PersonalStore.validDevice(parts[1])||!parts[2].matches(Regex("[0-9a-f]{64}")))return null
-        if(c.document.fileName!="replay-personal-${parts[1]}-${parts[2]}.json.gz"||c.document.document.size !in 1L..MAX_COMPRESSED.toLong())return null
+        if(!PersonalDocumentNames.personal(c.document.fileName,parts[1],parts[2])||c.document.document.size !in 1L..MAX_COMPRESSED.toLong())return null
         return Header(m.id,parts[1],parts[2])
     }
     private fun headerJson(h:Header)=JSONObject().put("id",h.message).put("owner",h.owner).put("hash",h.hash)
@@ -234,7 +235,10 @@ object PersonalSync {
         val name="replay-personal-$id-${h.hash}.json.gz"
         val dir=if(File(persistent,name).isFile)persistent else File(app.cacheDir,"replay-personal-v2-out/$a/$id/${h.hash}")
         val file=File(dir,name)
-        val raw=if(file.isFile&&file.length() in 1L..MAX_COMPRESSED.toLong())PersonalWire.read(file,MAX_BYTES) else {
+        val staged=if(file.isFile&&file.length() in 1L..MAX_COMPRESSED.toLong())runCatching{
+            PersonalWire.read(file,MAX_BYTES).takeIf{PersonalWire.digest(it)==h.hash}
+        }.getOrNull()else null
+        val raw=staged?:run{
             if(!safe())return false
             remotePayload(a,m,h)
         }
@@ -251,6 +255,7 @@ object PersonalSync {
                 editor.putString("prunePlan",plan.toString())
             }
             editor.putLong("lastCheckpoint",h.message)
+            if(JSONObject(raw).optJSONArray("covers")?.length()?.let{it>0}==true)editor.putBoolean("normalizedNamesScanned",true)
         }
         check(editor.commit())
         dir.deleteRecursively()
@@ -270,11 +275,20 @@ object PersonalSync {
         val started=p.getLong("pendingV2At",0)
         val age=(System.currentTimeMillis()-started).coerceAtLeast(0)
         var from=0L
+        var unrecognized=false
+        fun inspect(m:TdApi.Message):Boolean{
+            if(m.chatId!=chat||m.sendingState!=null)return false
+            val caption=(m.content as? TdApi.MessageDocument)?.caption?.text
+            if(caption!="$MARKER $id $hash")return false
+            if(header(m,chat)==null){unrecognized=true;return false}
+            return confirmSent(a,m)
+        }
+        if(sent!=null&&inspect(sent))return null
         val cutoff=(started/1000-300).coerceAtLeast(0)
         for(page in 0 until 3){
             checkSafe(a)
             val rows=(Telegram.call(TdApi.GetChatHistory(chat,from,0,100,false)) as TdApi.Messages).messages
-            for(m in rows)if(header(m,chat)?.let{it.owner==id&&it.hash==hash}==true&&confirmSent(a,m))return null
+            for(m in rows)if(inspect(m))return null
             val next=rows.lastOrNull()?.id?:0L
             if(next==0L||next==from||rows.any{it.date.toLong()<cutoff})break
             from=next
@@ -282,9 +296,10 @@ object PersonalSync {
         // The staged file may have been lost in an older build. The regular
         // verified reconciliation below can still restore and acknowledge it.
         var found=false
-        scan(a,chat,hash,0){m->if(header(m,chat)?.let{it.owner==id&&it.hash==hash}==true){found=true;confirmSent(a,m)}}
+        scan(a,chat,hash,0){m->if(p.contains("pendingV2Hash")&&header(m,chat)?.let{it.owner==id&&it.hash==hash}==true){found=true;inspect(m)}else if(p.contains("pendingV2Hash"))inspect(m)}
         if(!p.contains("pendingV2Hash"))return null
-        if(found||PersonalStore.seen(a,"v2:$hash"))return null
+        if(unrecognized)return "Telegram message found · unrecognized document name; upload not repeated"
+        if(found)return "Confirmed message found · awaiting verified payload"
         if(sent!=null&&sent.sendingState is TdApi.MessageSendingStateFailed){Diagnostics.event("Account upload failed: ${sendError(sent)}");clearPending(p).putLong("retryNotBefore",System.currentTimeMillis()+120000L).commit();return null}
         if(sent?.sendingState is TdApi.MessageSendingStatePending||age<SyncPolicy.PENDING_RETRY_MS)
             return "Waiting for Telegram upload (${age/1000}s · ${PersonalStore.pendingCount(a)} records pending)"
@@ -312,7 +327,7 @@ object PersonalSync {
         val verified=remotePayload(a,anchor,replacement)
         val checkpoint=JSONObject(verified)
         require(checkpoint.optBoolean("checkpoint"))
-        decode(a,replacement.owner,verified,2)
+        val replacementRecords=decode(a,replacement.owner,verified,2).associateBy{it.key}
         val covered=PersonalStore.strings(checkpoint.getJSONArray("covers")).toSet()
         val backup=plan.optLong("backup",0)
         val entries=plan.getJSONArray("entries");require(entries.length()<=1000)
@@ -326,11 +341,27 @@ object PersonalSync {
             candidates.add(old)
         }
         var removed=0
+        val verifiedFiles=mutableMapOf<Pair<Int,String>,Boolean>()
         for(batch in candidates.distinctBy{it.message}.chunked(50)){
             checkSafe(a)
             val requested=batch.associateBy{it.message}
             val live=Telegram.call(TdApi.GetMessages(chat,batch.map{it.message}.toLongArray())) as TdApi.Messages
-            val verifiedIds=live.messages.mapNotNull{m->m?.let{header(it,chat)}?.takeIf{requested[it.message]==it}?.message}.distinct()
+            val verifiedIds=live.messages.mapNotNull{m->
+                if(m==null)return@mapNotNull null
+                val h=header(m,chat)?:return@mapNotNull null
+                if(requested[h.message]!=h)return@mapNotNull null
+                checkSafe(a)
+                val file=(m.content as TdApi.MessageDocument).document.document
+                val key=file.id to h.hash
+                val safeToRemove=verifiedFiles.getOrPut(key){
+                    val oldRecords=decode(a,h.owner,remotePayload(a,m,h),2)
+                    oldRecords.all{old->
+                        val winner=replacementRecords[old.key]
+                        winner!=null&&SyncPolicy.dominates(winner.updated,winner.device,winner.value.toString(),old.updated,old.device,old.value.toString())
+                    }
+                }
+                h.message.takeIf{safeToRemove}
+            }.distinct()
             if(verifiedIds.isEmpty())continue
             checkSafe(a)
             val current=Telegram.call(TdApi.GetMessage(chat,replacement.message)) as TdApi.Message
@@ -354,6 +385,17 @@ object PersonalSync {
             from=next
         }
     }
+    private fun scanRecent(a:Long,chat:Long,maxPages:Int,accept:(TdApi.Message)->Unit){
+        var from=0L
+        repeat(maxPages){
+            checkSafe(a)
+            val rows=(Telegram.call(TdApi.GetChatHistory(chat,from,0,100,false)) as TdApi.Messages).messages
+            for(m in rows)if(m.sendingState==null)accept(m)
+            val next=rows.lastOrNull()?.id?:0L
+            if(next==0L||next==from)return
+            from=next
+        }
+    }
     private fun sync(a:Long):String{
         checkSafe(a)
         val chat=(Telegram.call(TdApi.CreatePrivateChat(a,false)) as TdApi.Chat).id
@@ -364,7 +406,8 @@ object PersonalSync {
         if(p.contains("prunePlan"))runCatching{prune(a,chat,p)}.onFailure{Diagnostics.event("Account sync: compaction cleanup pending")}
         checkSafe(a)
         val now=System.currentTimeMillis()/1000
-        val full=!p.contains("v2FullAt")||manualAccount==a||now-p.getLong("v2FullAt",0)>86400L||p.getLong("v2ScanAt",0)>now
+        val repair=!p.getBoolean("normalizedNamesScanned",false)
+        val full=repair||!p.contains("v2FullAt")||manualAccount==a||now-p.getLong("v2FullAt",0)>86400L||p.getLong("v2ScanAt",0)>now
         val cutoff=if(full)0L else (p.getLong("v2ScanAt",0)-172800L).coerceAtLeast(0)
         PersonalStore.worker.submit<Unit>{checkAccount(a);PersonalStore.seedOutbox(a)}.get()
         var imported=false
@@ -398,14 +441,18 @@ object PersonalSync {
         }
         // Search only Saved Messages, with a two-day overlap and a daily full reconciliation.
         val documents=linkedMapOf<Long,Header>()
-        scan(a,chat,MARKER,cutoff){m->
-            val h=header(m,chat)?:return@scan
+        fun accept(m:TdApi.Message){
+            val h=header(m,chat)?:return
+            if(documents.containsKey(h.message))return
             if(h.hash==p.getString("pendingV2Hash",null)&&h.owner==id)confirmSent(a,m)
             ingest(m,h.owner,"v2:${h.hash}",h.hash,2)
             if(PersonalStore.seen(a,"v2:${h.hash}")&&documents.size<1000)documents[h.message]=h
         }
+        scanRecent(a,chat,if(full)3 else 1,::accept)
+        scan(a,chat,MARKER,cutoff,::accept)
         checkAccount(a)
-        p.edit().putLong("v2ScanAt",now).putLong("lastScan",System.currentTimeMillis()).apply{if(full)putLong("v2FullAt",now)}.apply()
+        p.edit().putLong("v2ScanAt",now).putLong("lastScan",System.currentTimeMillis()).putInt("lastDocuments",documents.size).putInt("lastBatches",documents.values.map{it.hash}.toSet().size).apply{if(full)putLong("v2FullAt",now)}.apply()
+        Diagnostics.event("Account sync: scanned ${documents.size} verified documents / ${documents.values.map{it.hash}.toSet().size} unique batches")
         PersonalStore.worker.submit<Unit>{
             checkAccount(a)
             var changed=imported
@@ -433,10 +480,7 @@ object PersonalSync {
         }.get()
         checkSafe(a)
         val outstanding=p.getString("pendingV2Hash",null)
-        if(outstanding!=null){
-            if(PersonalStore.seen(a,"v2:$outstanding"))clearPending(p).commit()
-            else return "Waiting for Telegram upload (${PersonalStore.pendingCount(a)} pending)"
-        }
+        if(outstanding!=null)return "Waiting for Telegram upload (${PersonalStore.pendingCount(a)} pending)"
         val manual=manualAccount==a
         val retryAt=p.getLong("retryNotBefore",0)
         if(!manual&&retryAt>System.currentTimeMillis())return "Upload retry scheduled (${(retryAt-System.currentTimeMillis())/1000}s)"
@@ -444,7 +488,10 @@ object PersonalSync {
         val lastUpload=p.getLong("lastUpload",0)
         val due=SyncPolicy.publicationDue(System.currentTimeMillis(),lastUpload,manual)||(count>=512&&System.currentTimeMillis()-lastUpload>=300000L)
         val hasCheckpoint=p.contains("lastCheckpoint")
-        val checkpoint=SyncPolicy.checkpointDue(documents.size,hasCheckpoint,count>0,due,manual)&&!p.contains("prunePlan")
+        val checkpoint=SyncPolicy.checkpointDue(documents.size,hasCheckpoint&&!repair,count>0,due,manual)&&!p.contains("prunePlan")
+        // A successful post-upgrade scan includes both legacy and normalized
+        // filenames. Retry a manageable migration if interrupted before staging.
+        if(!repair||documents.size<3||!checkpoint)p.edit().putBoolean("normalizedNamesScanned",true).apply()
         val output=File(app.filesDir,"replay-personal-v2-out/$a/$id")
         var records=emptyList<PersonalRecord>()
         var json:String?=null
@@ -460,6 +507,7 @@ object PersonalSync {
             }
         }
         if(json==null){
+            if(repair)p.edit().putBoolean("normalizedNamesScanned",true).apply()
             if(count==0){if(manualAccount==a)manualAccount=0L;return if(p.contains("prunePlan"))"Upload confirmed · consolidation cleanup pending" else if(documents.size>=SyncPolicy.COMPACT_AT&&!compact)"Synchronized · large journal retained" else "Synchronized"}
             if(!due)return "Local changes saved · $count records queued (uploads every 30 min)"
             records=PersonalStore.pending(a)

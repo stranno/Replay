@@ -35,6 +35,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal val audioFileWakeups=FileWakeups<TdApi.File>()
+
 /** TDLib owns the only audio copy. All deletions use its API, never unlink paths manually. */
 object Downloads {
     private val lock=Any()
@@ -445,7 +447,7 @@ class AudioSource : BaseDataSource(true) {
     private var lastRequest=0L;private var state:TdApi.File?=null
     private var debugOpened=0L;private var debugFirst=false
     private var completeMode=false;private var taggedComplete=false
-    private var wakeTicket:FileWakeups.Ticket?=null
+    private var wakeTicket:FileWakeups.Ticket<TdApi.File>?=null
     private var ahead:ByteArray?=null;private var aheadStart=0L;private var aheadSize=0;private var physicalPosition=-1L
     override fun getUri():Uri?=uri
     override fun open(spec:DataSpec):Long {
@@ -457,7 +459,7 @@ class AudioSource : BaseDataSource(true) {
             if(debugOpened!=0L)Diagnostics.sourceBegin(t)
             completeMode=Library.prefs().getBoolean("complete",false);taggedComplete=false;lastRequest=0L
             val f=Downloads.request(t,32,true,spec.position,completeMode);id=f.id;state=f;position=spec.position;lastRequest=System.nanoTime()
-            if(Library.prefs().getBoolean("eventWait",true))wakeTicket=FileWakeups.subscribe(id)
+            if(Library.prefs().getBoolean("eventWait",true))wakeTicket=audioFileWakeups.subscribe(id)
             Diagnostics.waitMode(wakeTicket!=null)
             if(debugOpened!=0L)Diagnostics.opened(f,Diagnostics.now()-debugOpened,position)
             val size=if(f.size>0)f.size else t.size
@@ -468,28 +470,62 @@ class AudioSource : BaseDataSource(true) {
         } catch(e:Exception){close();throw IOException("Cannot open audio: ${e.message}",e)}
     }
     private fun available(f:TdApi.File):Long {val l=f.local;return if(l.path.isNullOrBlank())0 else if(l.isDownloadingCompleted)remaining else if(position>=l.downloadOffset && position-l.downloadOffset<l.downloadedPrefixSize)l.downloadedPrefixSize-(position-l.downloadOffset) else 0}
+    private fun eventSnapshot(f:TdApi.File)=AudioEventPolicy.Snapshot(
+        f.id,f.remote.uniqueId,f.local.path,f.size,f.local.downloadOffset,f.local.downloadedPrefixSize,
+        f.local.downloadedSize,f.local.isDownloadingActive,f.local.isDownloadingCompleted)
     private fun waitForBytes(complete:Boolean=false):TdApi.File {
         val deadline=System.nanoTime()+90_000_000_000L
         var debugWait=0L
+        val ticket=wakeTicket
+        var generation=ticket?.snapshot()?:0L
+        var verifiedAt=0L
+        var next:TdApi.File?=null
+        var reason="initial"
         while(true){
-            if(Thread.currentThread().isInterrupted||Downloads.isClearing)throw IOException("Cancelled")
+            if(Thread.currentThread().isInterrupted||Downloads.isClearing||track?.account!=Telegram.accountId)throw IOException("Cancelled")
             val old=state;if(old!=null && (if(complete)old.local.isDownloadingCompleted else available(old)>0)){if(debugWait!=0L)Diagnostics.waited(Diagnostics.now()-debugWait);return old}
             if(debugWait==0L&&Diagnostics.enabled)debugWait=Diagnostics.now()
             Downloads.protectWaitingRead(track?.key)
-            val ticket=wakeTicket;val generation=ticket?.snapshot()?:0L
-            Diagnostics.waitQuery()
-            val f=Telegram.call(TdApi.GetFile(id)) as TdApi.File;state=f
+            // Every new wait starts with a fresh query. Updates during this wait
+            // can replace redundant queries only while their identity/range is compatible.
+            val f=next?:run{
+                generation=ticket?.snapshot()?:0L
+                Diagnostics.waitQuery(reason)
+                val result=Telegram.call(TdApi.GetFile(id)) as TdApi.File
+                verifiedAt=System.nanoTime()
+                result
+            }
+            next=null;state=f
             Diagnostics.file(f)
             if(if(complete)f.local.isDownloadingCompleted else available(f)>0){if(debugWait!=0L)Diagnostics.waited(Diagnostics.now()-debugWait);return f}
             if(System.nanoTime()>=deadline){if(Diagnostics.enabled)Diagnostics.event("Source data wait timeout");throw IOException("Waiting for Telegram audio timed out")}
             val now=System.nanoTime()
             val offset=ReadPolicy.downloadOffset(position,f.local.downloadOffset,f.local.downloadedPrefixSize,completeMode||complete)
-            if((!f.local.isDownloadingActive||offset!=f.local.downloadOffset)&&now-lastRequest>2_000_000_000L){lastRequest=now;Diagnostics.event("TDLib range/retry at $offset");state=Telegram.call(TdApi.DownloadFile(id,32,offset,0,false)) as TdApi.File}
+            if((!f.local.isDownloadingActive||offset!=f.local.downloadOffset)&&now-lastRequest>2_000_000_000L){
+                lastRequest=now;Diagnostics.event("TDLib range/retry at $offset")
+                generation=ticket?.snapshot()?:0L
+                state=Telegram.call(TdApi.DownloadFile(id,32,offset,0,false)) as TdApi.File
+                verifiedAt=System.nanoTime()
+            }
             val updated=state
             if(updated!=null&&(if(complete)updated.local.isDownloadingCompleted else available(updated)>0))continue
             try {
-                if(ticket==null){Thread.sleep(100);Diagnostics.waitWake("poll")}
-                else {val notified=ticket.awaitChange(generation,500);Diagnostics.waitWake(if(notified)"event" else "fallback")}
+                if(ticket==null){Thread.sleep(100);Diagnostics.waitWake("poll");reason="poll"}
+                else {
+                    val update=ticket.awaitUpdate(generation,500)
+                    if(update==null){Diagnostics.waitWake("fallback");reason="safety"}
+                    else {
+                        generation=update.generation
+                        Diagnostics.waitWake("event")
+                        val candidate=update.value
+                        val prior=state
+                        if(prior!=null&&candidate!=null&&AudioEventPolicy.compatible(eventSnapshot(prior),eventSnapshot(candidate))&&System.nanoTime()-verifiedAt<2_000_000_000L){
+                            // Only confirmed contiguous TDLib bytes may be read;
+                            // timeout/retry and sparse-range policy remain unchanged.
+                            next=candidate;Diagnostics.waitEventUsed()
+                        }else {Diagnostics.waitEventRejected();reason="safety"}
+                    }
+                }
             }catch(e:InterruptedException){Thread.currentThread().interrupt();throw IOException("Cancelled",e)}
         }
     }
@@ -525,7 +561,7 @@ class AudioSource : BaseDataSource(true) {
         }
         throw IOException("TDLib audio path changed while reading")
     }
-    override fun close(){invalidateHandle();ahead=null;state=null;track=null;uri=null;if(id!=-1){wakeTicket?.let{FileWakeups.release(id,it)};Downloads.unpin(id)};wakeTicket=null;id=-1;if(started){started=false;transferEnded()}}
+    override fun close(){invalidateHandle();ahead=null;state=null;track=null;uri=null;if(id!=-1){wakeTicket?.let{audioFileWakeups.release(id,it)};Downloads.unpin(id)};wakeTicket=null;id=-1;if(started){started=false;transferEnded()}}
 
 }
 @UnstableApi

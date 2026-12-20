@@ -14,6 +14,12 @@ public final class SyncPolicy {
         if(documents>=COMPACT_AT&&(due||manual))return true;
         return due&&dirty;
     }
+    /** An equal version must contain the same value; newer versions supersede it. */
+    public static boolean dominates(long winnerTime,String winnerDevice,String winnerValue,long oldTime,String oldDevice,String oldValue){
+        if(winnerTime!=oldTime)return winnerTime>oldTime;
+        int order=winnerDevice.compareTo(oldDevice);
+        return order>0||(order==0&&winnerValue.equals(oldValue));
+    }
     public static boolean canPrune(long candidate,long replacement,long backup){
         return candidate>0&&replacement>candidate&&candidate!=backup;
     }

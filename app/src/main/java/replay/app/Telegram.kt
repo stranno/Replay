@@ -108,7 +108,7 @@ object Telegram {
             if(obj is TdApi.UpdateConnectionState){val was=isConnected();connectionState=obj.state;if(Diagnostics.enabled)Diagnostics.network(obj.state.javaClass.simpleName);if(was!=isConnected())notifyAuth()}
             if(obj is TdApi.UpdateMessageSendSucceeded)PersonalSync.sent(obj.message)
             if(obj is TdApi.UpdateMessageSendFailed)PersonalSync.failed(obj.message)
-            if(obj is TdApi.UpdateFile){FileWakeups.signal(obj.file.id);Downloads.metadataTransferUpdate(obj.file);Downloads.metadataUpdate(obj.file);if(Diagnostics.enabled)Diagnostics.file(obj.file)}
+            if(obj is TdApi.UpdateFile){audioFileWakeups.signal(obj.file.id,obj.file);Downloads.metadataTransferUpdate(obj.file);Downloads.metadataUpdate(obj.file);if(Diagnostics.enabled)Diagnostics.file(obj.file)}
             if(obj is TdApi.UpdateAuthorizationState){
                 auth=obj.authorizationState;authError=null
                 if(auth !is TdApi.AuthorizationStateReady)accountId=0
