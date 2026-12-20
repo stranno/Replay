@@ -19,6 +19,13 @@ public final class AdaptiveLayoutPolicy {
             this.width=width;this.top=top;this.gap=gap;this.bottom=bottom;
         }
     }
+    /** Auxiliary browsing is optional when controls already use the lower region. */
+    public enum LowerPanel { CONTROLS, STACKED, SIDE_BY_SIDE }
+    public static LowerPanel lowerPanel(int width,int height) {
+        if(width>=MIN_PANE&&height>=300)return LowerPanel.STACKED;
+        if(width>=680&&height>=230)return LowerPanel.SIDE_BY_SIDE;
+        return LowerPanel.CONTROLS;
+    }
     public static Tabletop tabletop(int w,int h,boolean horizontal,int start,int end,boolean playerVisible){
         if(!horizontal||!playerVisible||w<MIN_PANE||h<=0)return null;
         start=Math.max(0,Math.min(start,h));end=Math.max(start,Math.min(end,h));

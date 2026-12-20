@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7
+- Add compact, switchable Queue and Library panels beneath tabletop playback controls; use a side-by-side layout on wide short lower regions and keep transport-only fallback for limited space. Preserve artwork/lyrics above the fold.
+- Reuse live media-session queue snapshots and existing queue edits, local library snapshots and search; no new Telegram requests or changes to playback buffering. Preserve the selected panel across resizing, and report it in DBG.
+- Add lower-panel geometry boundary tests.
+
 ## 0.5.6
 - Add tabletop playback for horizontal separating folds: alternate artwork and synchronized lyrics in the upper region while retaining current track information, seek and transport controls below the hinge. Keep the existing single-safe-region fallback for very small regions, library browsing and queue navigation.
 - Customize lyrics with system, serif or monospace families, 16–40 sp base size, alignment, block width and line spacing, with preview and device-local persistence. Apply to compact, split, expanded and tabletop lyrics, keeping timed seeking and word highlighting intact.

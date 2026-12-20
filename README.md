@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.5.6.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.7.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -57,8 +57,11 @@ in especially wide single-library windows. Separating hinges are respected. Open
 player on a horizontal separating fold to use tabletop mode: artwork or synchronized lyrics
 in the upper region and transport, progress and current track information in the lower region.
 The Lyrics/Artwork button switches the upper region without changing playback. Very small
-regions, library navigation and the queue retain the single-safe-region fallback. Fold and
-unfold without dispatching new playback or modifying the active queue. DBG reports content dimensions, pane
+regions retain transport-only controls and the existing full queue fallback. When there is
+space, use the lower Queue or Library selector to browse, jump to a queued item, reorder
+or remove items through the existing queue menu, or search and play library tracks without
+closing artwork or lyrics. Wide, short lower regions use side-by-side controls and browsing.
+Fold and unfold without dispatching new playback or modifying the active queue. DBG reports content dimensions, pane
 sizes, navigation mode and reported folding feature. Device-specific fold reporting and real-device
 visual/rotation tests are still required.
 

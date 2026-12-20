@@ -35,6 +35,12 @@ public final class AdaptiveLayoutPolicyTest {
             var split=AdaptiveLayoutPolicy.tabletop(700,h,true,h/2-5,h/2+5,true);
             if(split!=null)require(split.top>=140&&split.bottom>=180&&split.top+split.gap+split.bottom==h,"tabletop safe bounds");
         }
+        require(AdaptiveLayoutPolicy.lowerPanel(730,310)==AdaptiveLayoutPolicy.LowerPanel.STACKED,"room below transport");
+        require(AdaptiveLayoutPolicy.lowerPanel(730,299)==AdaptiveLayoutPolicy.LowerPanel.SIDE_BY_SIDE,"short wide panel");
+        require(AdaptiveLayoutPolicy.lowerPanel(680,230)==AdaptiveLayoutPolicy.LowerPanel.SIDE_BY_SIDE,"side by side minimum");
+        require(AdaptiveLayoutPolicy.lowerPanel(679,230)==AdaptiveLayoutPolicy.LowerPanel.CONTROLS,"not enough width");
+        require(AdaptiveLayoutPolicy.lowerPanel(730,229)==AdaptiveLayoutPolicy.LowerPanel.CONTROLS,"not enough height");
+        require(AdaptiveLayoutPolicy.lowerPanel(320,300)==AdaptiveLayoutPolicy.LowerPanel.STACKED,"narrow but tall");
         var zero=AdaptiveLayoutPolicy.assess(680,700,true,false,340,340,true);
         require(zero.split()&&zero.gap==0&&zero.left==340,"zero-width separating crease");
         for(int w=300;w<=1000;w++){
