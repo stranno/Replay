@@ -20,6 +20,21 @@ public final class AdaptiveLayoutPolicyTest {
         require(!narrow.split()&&narrow.x==275&&narrow.width==275,"narrow hinge fallback");
         var tabletop=AdaptiveLayoutPolicy.assess(750,780,false,true,300,330,true);
         require(!tabletop.split()&&tabletop.y==330&&tabletop.height==450,"horizontal safe region");
+        var desk=AdaptiveLayoutPolicy.tabletop(750,780,true,300,330,true);
+        require(desk!=null&&desk.width==750&&desk.top==300&&desk.gap==30&&desk.bottom==450,"two usable horizontal regions");
+        require(desk.top+desk.gap+desk.bottom==780,"no content in physical hinge");
+        var crease=AdaptiveLayoutPolicy.tabletop(730,620,true,310,310,true);
+        require(crease!=null&&crease.top==310&&crease.bottom==310&&crease.gap==0,"tabletop zero-width crease");
+        require(AdaptiveLayoutPolicy.tabletop(730,620,false,310,310,true)==null,"not horizontal");
+        require(AdaptiveLayoutPolicy.tabletop(730,620,true,310,310,false)==null,"library or queue not tabletop");
+        require(AdaptiveLayoutPolicy.tabletop(730,620,true,100,150,true)==null,"top too short");
+        require(AdaptiveLayoutPolicy.tabletop(730,620,true,500,500,true)==null,"bottom too short");
+        require(AdaptiveLayoutPolicy.tabletop(280,620,true,310,310,true)==null,"window too narrow");
+        require(AdaptiveLayoutPolicy.tabletop(730,620,true,-40,200,true)==null,"out-of-window fold");
+        for(int h=320;h<=900;h++){
+            var split=AdaptiveLayoutPolicy.tabletop(700,h,true,h/2-5,h/2+5,true);
+            if(split!=null)require(split.top>=140&&split.bottom>=180&&split.top+split.gap+split.bottom==h,"tabletop safe bounds");
+        }
         var zero=AdaptiveLayoutPolicy.assess(680,700,true,false,340,340,true);
         require(zero.split()&&zero.gap==0&&zero.left==340,"zero-width separating crease");
         for(int w=300;w<=1000;w++){

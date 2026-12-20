@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6
+- Add tabletop playback for horizontal separating folds: alternate artwork and synchronized lyrics in the upper region while retaining current track information, seek and transport controls below the hinge. Keep the existing single-safe-region fallback for very small regions, library browsing and queue navigation.
+- Customize lyrics with system, serif or monospace families, 16–40 sp base size, alignment, block width and line spacing, with preview and device-local persistence. Apply to compact, split, expanded and tabletop lyrics, keeping timed seeking and word highlighting intact.
+- Anchor lyric autoscroll to the active line and current viewport so larger wrapped text remains visible. Report tabletop geometry and mode in DBG; add host layout and appearance-bound tests.
+
 ## 0.5.5
 - Adapt the phone UI to usable window dimensions and Android WindowManager folding features: full-width library, library/player, player/lyrics and player/queue layouts, optional expanded lyrics and navigation rail on wider windows. Respect separating hinges and retain compact navigation on narrow screens. Dedicated tabletop layouts are deferred.
 - Keep browse, player, lyric and queue view state across resizing and use the existing media session, without changing audio buffering. Add dimensions, pane mode and fold information to DBG.

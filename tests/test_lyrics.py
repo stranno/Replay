@@ -47,6 +47,8 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"app/src/main/java/replay/app/AdaptiveLayoutPolicy.java"),
                                      str(ROOT/"app/src/main/java/replay/app/EqProfileRecord.java"),
                                      str(ROOT/"tests/AdaptiveLayoutPolicyTest.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/LyricsAppearancePolicy.java"),
+                                     str(ROOT/"tests/LyricsAppearancePolicyTest.java"),
                                      str(ROOT/"tests/EqProfileRecordTest.java"),
                                      str(ROOT/"tests/LyricsTest.java")],check=True)
             subprocess.run(["java","-cp",output,"replay.app.LyricsTest"],check=True)
@@ -61,6 +63,7 @@ class LyricsTest(unittest.TestCase):
             subprocess.run(["java","-cp",output,"replay.app.AudioEventPolicyTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.FileWakeupsTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.AdaptiveLayoutPolicyTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.LyricsAppearancePolicyTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.EqProfileRecordTest"],check=True)
 
 if __name__=="__main__":

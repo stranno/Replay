@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.5.5.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.5.6.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -53,13 +53,22 @@ rather than specific phone models. Normal compact navigation and the full-width 
 remain available. Open the mini player on a wide window to show library and player side by side;
 open Lyrics or Queue to show player controls alongside that panel. Lyrics can expand to a
 single pane and keep its minimal transport controls. A navigation rail replaces bottom tabs
-in especially wide single-library windows. Separating hinges are respected; horizontal folds
-use the larger unobstructed region pending dedicated tabletop support. Fold and unfold without
-dispatching new playback or modifying the active queue. DBG reports content dimensions, pane
+in especially wide single-library windows. Separating hinges are respected. Open the full
+player on a horizontal separating fold to use tabletop mode: artwork or synchronized lyrics
+in the upper region and transport, progress and current track information in the lower region.
+The Lyrics/Artwork button switches the upper region without changing playback. Very small
+regions, library navigation and the queue retain the single-safe-region fallback. Fold and
+unfold without dispatching new playback or modifying the active queue. DBG reports content dimensions, pane
 sizes, navigation mode and reported folding feature. Device-specific fold reporting and real-device
 visual/rotation tests are still required.
 
 ## Lyrics
+
+**More → Lyrics appearance** (also in the lyrics overflow menu) offers a preview and
+device-local font choice (system, serif, monospace), base size (16–40 sp),
+start/center/end/justified alignment, block width (60–100%), and three spacing presets.
+These settings apply to compact, split, full-screen and tabletop lyrics. The current line
+remains emphasized and synchronized; appearance does not change timestamps or cached lyrics.
 
 Open the full player and tap **Lyrics** for plain, line-synchronized or word/syllable-timed
 lyrics, automatic scrolling, line-to-position seeking, minimal playback controls and a

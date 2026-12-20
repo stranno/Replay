@@ -12,8 +12,22 @@ public final class AdaptiveLayoutPolicy {
         public boolean split(){return left>0&&right>0;}
         public boolean rail(){return width>=800&&height>=400&&!split();}
     }
-    // A separating physical fold uses its real position; a horizontal fold falls
-    // back to the larger safe region pending a dedicated tabletop experience.
+    /** The two unobstructed regions of a reported horizontal separating fold. */
+    public static final class Tabletop {
+        public final int width, top, gap, bottom;
+        Tabletop(int width,int top,int gap,int bottom){
+            this.width=width;this.top=top;this.gap=gap;this.bottom=bottom;
+        }
+    }
+    public static Tabletop tabletop(int w,int h,boolean horizontal,int start,int end,boolean playerVisible){
+        if(!horizontal||!playerVisible||w<MIN_PANE||h<=0)return null;
+        start=Math.max(0,Math.min(start,h));end=Math.max(start,Math.min(end,h));
+        // A very small panel would hide the artwork/lyrics or the transport.
+        if(start<140||h-end<180)return null;
+        return new Tabletop(w,start,end-start,h-end);
+    }
+    // A separating physical fold uses its real position. When tabletop is not
+    // requested or the two regions cannot fit, use the larger safe region.
     public static Layout assess(int w,int h,boolean vertical,boolean horizontal,int start,int end,boolean wantSplit){
         w=Math.max(w,0);h=Math.max(h,0);
         if(vertical||horizontal){
