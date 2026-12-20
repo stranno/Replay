@@ -690,10 +690,11 @@ private fun FullPlayer(state:ReplayUiState,actions:ReplayActions,onBack:()->Unit
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical=12.dp)){PlayerControls(now,actions,onQueue)}
                 }
             }else{
+                // Read BoxWithConstraintsScope dimensions before entering ColumnScope.
+                val artworkSize=minOf(maxWidth,420.dp,maxHeight*.48f)
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Spacer(Modifier.height(20.dp))
                     if(embedded){
-                        val artworkSize=minOf(maxWidth,420.dp,maxHeight*.48f)
                         PlayerArtwork(now,state.artRevision,actions,Modifier.size(artworkSize))
                     }else PlayerArtwork(now,state.artRevision,actions,Modifier.widthIn(max=420.dp).fillMaxWidth().aspectRatio(1f))
                     Spacer(Modifier.height(24.dp))
