@@ -162,21 +162,22 @@ class MainActivity:ComponentActivity(){
             try{
                 val queryAt=if(Diagnostics.enabled)Diagnostics.now() else 0L
                 val sources=Library.sources(account)
-                val selected=sources.mapTo(hashSetOf()){it.chat}
-                val result=Library.tracks(account).filter{it.chat in selected}
+                val selected=sources.mapTo(hashSetOf()){it.key}
+                val result=Library.tracks(account)
+                val available=result.mapTo(hashSetOf()){it.key}
                 val grouped=RecordingCatalog(result,RecordingCatalog.saver())
                 PersonalStore.ensure(account)
                 if(queryAt!=0L)Diagnostics.search(Diagnostics.now()-queryAt,result.size)
                 runOnUiThread{
                     if(!isDestroyed&&generation==loadGeneration&&screen=="library"&&account==readyAccount){
-                        val selectionChanged=ui.sources.map{it.chat}.toSet()!=selected
+                        val selectionChanged=ui.sources.map{it.key}.toSet()!=selected
                         catalog=grouped;ui.sources=sources;ui.tracks=grouped.tracks;ui.personal=grouped.project(PersonalStore.current(account));tracksByKey=result.associateBy{it.key};ui.aliases=result.associate{it.key to grouped.representative(it.key)};ui.recordingIds=grouped.tracks.associate{it.key to grouped.canonical(it.key)};ui.variantCounts=grouped.variantCounts;ui.quality=if(grouped.saver)"Data saver" else "High quality";ui.loaded=true;ui.artRevision++;Diagnostics.recordings(grouped.summary())
                         ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
                         val dbg=getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false)
                         if(dbg!=Diagnostics.enabled)Diagnostics.toggle(this,dbg)
                         if(selectionChanged){
                             controller?.let{p->if(p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)&&p.isCommandAvailable(Player.COMMAND_GET_TIMELINE)){
-                                for(i in p.mediaItemCount-1 downTo 0){val parts=p.getMediaItemAt(i).mediaId.split('/');if(parts.getOrNull(0)?.toLongOrNull()==account&&parts.getOrNull(1)?.toLongOrNull()?.let{it !in selected}==true)p.removeMediaItem(i)}
+                                for(i in p.mediaItemCount-1 downTo 0){val parts=p.getMediaItemAt(i).mediaId.split('/');if(parts.getOrNull(0)?.toLongOrNull()==account&&p.getMediaItemAt(i).mediaId !in available)p.removeMediaItem(i)}
                             }}
                             if(sources.isNotEmpty())sync()
                         }
@@ -191,8 +192,8 @@ class MainActivity:ComponentActivity(){
         val p=controller?:run{reportStatus("Connecting playback service…");return}
         if(index !in snapshot.indices||!p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS))return
         if(catalog.saver!=RecordingCatalog.saver()){reportStatus("Updating playback quality… select again shortly");loadRows();return}
-        val selected=ui.sources.mapTo(hashSetOf()){it.chat}
-        if(snapshot.any{it.account!=readyAccount||it.chat !in selected})return
+        val selected=ui.sources.mapTo(hashSetOf()){it.key}
+        if(snapshot.any{t->t.account!=readyAccount||SourceKey(t.chat) !in selected&&SourceKey(t.chat,t.topic) !in selected})return
         // Resolve against the visible quality and deduplicate if two previously
         // ungrouped rows merged during a metadata refresh.
         val chosenKey=catalog.representative(snapshot[index].key)
@@ -216,8 +217,8 @@ class MainActivity:ComponentActivity(){
     }
     private fun openPicker(){
         if(!ui.loaded||readyAccount==0L||ui.picker!=null)return
-        val selected=ui.sources.associate{it.chat to it.name}
-        ui.picker=SourcePickerUi(selected,selected.map{ChatChoice(it.key,it.value)},loading=false,mainLimit=0)
+        val selected=ui.sources.associate{it.key to it.name}
+        ui.picker=SourcePickerUi(selected,selected.map{ChatChoice(it.key,it.value,it.key.topic==WHOLE_CHAT)},loading=false,mainLimit=0)
         fetchChoices(false,null)
     }
     private fun fetchChoices(archived:Boolean,query:String?){
@@ -230,15 +231,31 @@ class MainActivity:ComponentActivity(){
             try{
                 // Only chat metadata is read here, when the user explicitly opens/browses the chooser.
                 val chats=if(query!=null)Telegram.findChats(query)else Telegram.chats(limit,archived)
-                val choices=chats.filter{it.type is TdApi.ChatTypeSupergroup||it.type is TdApi.ChatTypeBasicGroup}.map{ChatChoice(it.id,it.title)}
+                val choices=chats.filter{it.type is TdApi.ChatTypeSupergroup||it.type is TdApi.ChatTypeBasicGroup}.map{ChatChoice(SourceKey(it.id),it.title,(it.type as? TdApi.ChatTypeSupergroup)?.isChannel==false)}
                 runOnUiThread{
                     if(!isDestroyed&&account==readyAccount&&generation==pickerGeneration)ui.picker?.let{current->
-                        ui.picker=current.copy(choices=(current.choices+choices).distinctBy{it.id},loading=false,
+                        ui.picker=current.copy(choices=(choices+current.choices).distinctBy{it.id},loading=false,
                             mainLimit=if(query==null&&!archived)limit else current.mainLimit,
                             archiveLimit=if(query==null&&archived)limit else current.archiveLimit)
                     }
                 }
             }catch(e:Exception){runOnUiThread{if(!isDestroyed&&account==readyAccount&&generation==pickerGeneration)ui.picker=ui.picker?.copy(loading=false,error=e.message?:"Unable to load chats")}}
+        }
+    }
+    private fun fetchTopics(choice:ChatChoice){
+        val old=ui.picker?:return
+        if(old.loading||old.saving||choice.id.topic!=WHOLE_CHAT)return
+        val generation=++pickerGeneration;val account=readyAccount
+        ui.picker=old.copy(loading=true,error="",topicChat=choice)
+        sourceWorker.execute{
+            try{
+                val topics=Telegram.topics(choice.id.chat).map{ChatChoice(SourceKey(choice.id.chat,it.id),"${choice.name} / ${it.name}")}
+                runOnUiThread{
+                    if(!isDestroyed&&account==readyAccount&&generation==pickerGeneration)ui.picker?.let{current->
+                        ui.picker=current.copy(choices=(current.choices.filter{it.id.chat!=choice.id.chat||it.id.topic==WHOLE_CHAT}+topics).distinctBy{it.id},loading=false,error=if(topics.isEmpty())"No forum topics found." else "")
+                    }
+                }
+            }catch(e:Exception){runOnUiThread{if(!isDestroyed&&account==readyAccount&&generation==pickerGeneration)ui.picker=ui.picker?.copy(loading=false,error=e.message?:"Unable to load topics")}}
         }
     }
     private fun savePicker(){
@@ -251,18 +268,19 @@ class MainActivity:ComponentActivity(){
             try{
                 if(a!=Telegram.accountId)throw IllegalStateException("Telegram account changed")
                 Library.select(a,selected);PersonalSync.sourceRecord(a,selected)
+                val available=Library.tracks(a).mapTo(hashSetOf()){it.key}
                 runOnUiThread{
                     if(!isDestroyed&&generation==pickerGeneration&&a==readyAccount){
                         // Drop queued items from a source explicitly removed from Replay.
                         controller?.let{p->if(p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)&&p.isCommandAvailable(Player.COMMAND_GET_TIMELINE)){
                             for(i in p.mediaItemCount-1 downTo 0){
                                 val parts=p.getMediaItemAt(i).mediaId.split('/')
-                                if(parts.getOrNull(0)?.toLongOrNull()==a&&parts.getOrNull(1)?.toLongOrNull()?.let{it !in selected}==true)p.removeMediaItem(i)
+                                if(parts.getOrNull(0)?.toLongOrNull()==a&&p.getMediaItemAt(i).mediaId !in available)p.removeMediaItem(i)
                             }
                         }}
                         ui.picker=null
-                        ui.sources=selected.map{(id,name)->ui.sources.firstOrNull{it.chat==id}?.copy(name=name)?:Source(id,name,0,0,0)}.sortedBy{it.name.lowercase()};ui.tracks=ui.tracks.filter{it.chat in selected}
-                        tracksByKey=tracksByKey.filterValues{it.chat in selected}
+                        ui.sources=selected.map{(id,name)->ui.sources.firstOrNull{it.key==id}?.copy(name=name)?:Source(id.chat,name,0,0,0,id.topic)}.sortedBy{it.name.lowercase()};ui.tracks=ui.tracks.filter{it.key in available}
+                        tracksByKey=tracksByKey.filterKeys{it in available}
                         loadRows();sync()
                     }
                 }
@@ -284,7 +302,19 @@ class MainActivity:ComponentActivity(){
         override fun openSources()=openPicker()
         override fun loadChats(archived:Boolean)=fetchChoices(archived,null)
         override fun searchChats(query:String)=fetchChoices(false,query)
-        override fun toggleSource(choice:ChatChoice){ui.picker?.let{p->if(!p.saving){val selected=p.selected.toMutableMap();if(choice.id in selected)selected.remove(choice.id)else selected[choice.id]=choice.name;ui.picker=p.copy(selected=selected)}}}
+        override fun openTopics(choice:ChatChoice)=fetchTopics(choice)
+        override fun closeTopics(){ui.picker?.let{if(!it.saving){pickerGeneration++;ui.picker=it.copy(topicChat=null,loading=false,error="")}}}
+        override fun toggleSource(choice:ChatChoice){ui.picker?.let{p->if(!p.saving){
+            val selected=p.selected.toMutableMap()
+            if(choice.id in selected)selected.remove(choice.id)
+            else{
+                // Selecting a topic switches that group to topic-only mode, and vice versa.
+                if(choice.id.topic==WHOLE_CHAT)selected.keys.removeAll{it.chat==choice.id.chat}
+                else selected.remove(SourceKey(choice.id.chat))
+                selected[choice.id]=choice.name
+            }
+            ui.picker=p.copy(selected=selected)
+        }}}
         override fun saveSources()=savePicker()
         override fun closeSources(){if(ui.picker?.saving!=true){pickerGeneration++;ui.picker=null}}
         override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"))){_,i->when(i){0,1->{this@MainActivity.sync(i==1);MetadataIndexer.resume(true)};2->metadataProgress();3->metadataNetwork()}}.show()}

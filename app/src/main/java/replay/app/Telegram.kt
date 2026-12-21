@@ -167,8 +167,18 @@ object Telegram {
         };return result.values.toList()
     }
     fun history(chat:Long,topic:Topic?,from:Long):Array<TdApi.Message>{
-        require(topic==null){"Replay indexes whole selected chats"}
-        return (call(TdApi.GetChatHistory(chat,from,0,100,false)) as TdApi.Messages).messages
+        if(topic==null)return (call(TdApi.GetChatHistory(chat,from,0,100,false)) as TdApi.Messages).messages
+        // Match the same TDLib schema used by topics(): never substitute whole-chat history.
+        val type=if(topic.legacy)"GetMessageThreadHistory" else "GetForumTopicHistory"
+        val q=Class.forName(TdApi::class.java.name+"\$"+type).getDeclaredConstructor().newInstance() as TdApi.Function<*>
+        fun number(name:String,value:Long){
+            val f=q.javaClass.getField(name)
+            if(f.type==Int::class.javaPrimitiveType){require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong());f.setInt(q,value.toInt())}
+            else f.setLong(q,value)
+        }
+        number("chatId",chat);number(if(topic.legacy)"messageId" else "forumTopicId",topic.id)
+        number("fromMessageId",from);number("offset",0);number("limit",100)
+        return (call(q) as TdApi.Messages).messages
     }
 }
 class TdException(val code:Int,message:String):IOException("TDLib $code: $message")

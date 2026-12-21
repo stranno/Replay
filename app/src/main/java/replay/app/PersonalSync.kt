@@ -81,14 +81,29 @@ object PersonalSync {
         status=if(on)"Waiting to synchronize" else "Disabled"
         if(on)request(true,true) else if(manualAccount==a)manualAccount=0L
     }
-    fun sourceRecord(a:Long,selected:Map<Long,String>){
-        val entries=JSONArray()
-        selected.toSortedMap().forEach{(id,name)->entries.put(JSONObject().put("chat",id).put("name",name.take(512)))}
-        PersonalStore.put(a,"sources",JSONObject().put("items",entries))
+    fun sourceRecord(a:Long,selected:Map<SourceKey,String>){
+        val entries=JSONArray();val topics=JSONArray()
+        normalizeSources(selected).entries.sortedWith(compareBy({it.key.chat},{it.key.topic})).forEach{(key,name)->
+            val entry=JSONObject().put("chat",key.chat).put("name",name.take(512))
+            // Legacy readers see only whole-chat sources; never turn a selected topic into its entire chat.
+            if(key.topic==WHOLE_CHAT)entries.put(entry)else topics.put(entry.put("topic",key.topic))
+        }
+        PersonalStore.put(a,"sources",JSONObject().put("items",entries).apply{if(topics.length()>0)put("topics",topics)})
     }
-    private fun sources(v:JSONObject):Map<Long,String>{
-        val a=v.getJSONArray("items");require(a.length()<=10000)
-        return (0 until a.length()).associate{i->val o=a.getJSONObject(i);val id=o.getLong("chat");val name=o.getString("name");require(id!=0L&&name.length<=512);id to name}
+    private fun sources(v:JSONObject):Map<SourceKey,String>{
+        val whole=v.getJSONArray("items");val topics=if(v.has("topics"))v.getJSONArray("topics")else JSONArray()
+        require(whole.length()+topics.length()<=10000)
+        val result=linkedMapOf<SourceKey,String>()
+        fun read(items:JSONArray,scoped:Boolean){
+            for(i in 0 until items.length()){
+                val o=items.getJSONObject(i);val id=o.getLong("chat");val name=o.getString("name")
+                val topic=if(scoped)o.getLong("topic")else WHOLE_CHAT
+                require(id!=0L&&name.length<=512&&(!scoped||topic>=0))
+                result[SourceKey(id,topic)]=name
+            }
+        }
+        read(whole,false);read(topics,true)
+        return normalizeSources(result)
     }
     private fun validate(a:Long,r:PersonalRecord){
         require(r.updated in 1..(System.currentTimeMillis()+86400000L)&&PersonalStore.validDevice(r.device))
@@ -473,13 +488,13 @@ object PersonalSync {
                 changed=true
                 Diagnostics.event("Account sync: EQ profile definitions updated")
             }
-            val selected=Library.sources(a).associate{it.chat to it.name}
+            val selected=Library.sources(a).associate{it.key to it.name}
             val selection=PersonalStore.record(a,"sources")
             if(selection==null)sourceRecord(a,selected)
             else {val desired=sources(selection.value);if(desired!=selected){Library.select(a,desired);changed=true}}
             if(changed){
                 PersonalStore.reload(a);PersonalStore.changed();Indexer.changed()
-                PlaybackService.applyPersonalSettings(a,Library.sources(a).mapTo(hashSetOf()){it.chat})
+                PlaybackService.applyPersonalSettings(a,Library.tracks(a).mapTo(hashSetOf()){it.key})
                 Lyrics.settingsChanged()
             }
         }.get()

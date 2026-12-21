@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.8
+- Select whole chats or individual forum topics in Sources → Manage sources → Topics. Each scope has an independent history cursor and checkpoint; topic-only sources use TDLib topic history, not whole-chat history.
+- Preserve existing whole-chat selections, indexed tracks and cached metadata on upgrade; narrowing a source preserves selected rows and removes other rows from the library, queues, car browsing and metadata indexing.
+- Synchronize topic scopes via an optional sources field without broadening them on older clients. Upgrade every syncing device before changing topic selections. Add source migration, scoped SQL and isolation tests.
+
 ## 0.5.7
 - Add compact, switchable Queue and Library panels beneath tabletop playback controls; use a side-by-side layout on wide short lower regions and keep transport-only fallback for limited space. Preserve artwork/lyrics above the fold.
 - Reuse live media-session queue snapshots and existing queue edits, local library snapshots and search; no new Telegram requests or changes to playback buffering. Preserve the selected panel across resizing, and report it in DBG.

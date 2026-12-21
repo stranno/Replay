@@ -133,7 +133,7 @@ internal class CarBrowser(private val context:Context) {
         val n=node(id)?:return null
         val groups=if(n.base=="playlists")Library.playlists(account) else null
         val pl=playlist(n.base)
-        if(groups==null&&n.base!="all"&&(pl==null||!Library.isSelected(account,pl.first)))return null
+        if(groups==null&&n.base!="all"&&(pl==null||!Library.isSelected(account,pl.first,pl.second)))return null
         val rows=if(groups==null)RecordingCatalog(Library.tracks(account,playlist=pl),RecordingCatalog.saver()).tracks else emptyList()
         val count=groups?.size?:rows.size
         val end=minOf(n.end?:count,count)
@@ -170,7 +170,7 @@ internal class CarBrowser(private val context:Context) {
                 val n=node(id)
                 val pl=n?.let{playlist(it.base)}
                 val item=when {
-                    n?.end!=null&&(n.base=="all"||n.base=="playlists"||(pl!=null&&Library.isSelected(a,pl.first))) ->
+                    n?.end!=null&&(n.base=="all"||n.base=="playlists"||(pl!=null&&Library.isSelected(a,pl.first,pl.second))) ->
                         folder(id,rangeTitle(n.start,n.end))
                     pl!=null -> Library.playlists(a).find{it.chat==pl.first&&it.topic==pl.second}?.let{topic(it)}
                     else -> Library.track(id)?.item(false)

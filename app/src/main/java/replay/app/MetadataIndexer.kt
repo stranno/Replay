@@ -199,7 +199,7 @@ internal object MetadataIndexer {
         var ticket:Downloads.MetadataTicket?=null
         var initialBytes=0L
         var latest:TdApi.File?=null
-        fun eligible()=allowed(a)&&Library.isSelected(a,t.chat)
+        fun eligible()=allowed(a)&&Library.isSelected(a,t.chat,t.topic)
         fun retry(delay:Long){
             Library.metadataMark(t,if(candidate.finishing)"PARTIAL" else "RETRY",System.currentTimeMillis()+delay)
             retries.incrementAndGet()

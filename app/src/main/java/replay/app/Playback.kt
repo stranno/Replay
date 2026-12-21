@@ -172,7 +172,7 @@ object Downloads {
         }
     }
     fun resolve(t:Track,cancelled:()->Boolean={false}):TdApi.File {
-        if(t.account!=Telegram.accountId || !Library.isSelected(t.account,t.chat))throw IOException("Source unavailable")
+        if(t.account!=Telegram.accountId || !Library.isSelected(t.account,t.chat,t.topic))throw IOException("Source unavailable")
         val cached=runCatching { Telegram.call(TdApi.GetFile(t.fileId),cancelled) as TdApi.File }.getOrNull()
         if(cancelled())throw IOException("File resolution cancelled")
         if(cached!=null && t.unique.isNotEmpty() && cached.remote.uniqueId==t.unique)return cached
@@ -579,12 +579,12 @@ class PlaybackService:MediaLibraryService(){
         fun accountSyncIdle():Boolean=active==null||Downloads.metadataIdle()
         fun audioDebug():String=active?.advancedPlayback?.debug()?:"DSP: unavailable"
         fun resetAudioDiagnostics(){active?.advancedPlayback?.reset()}
-        fun applyPersonalSettings(account:Long,selected:Set<Long>){active?.let{s->s.handler.post{
+        fun applyPersonalSettings(account:Long,selected:Set<String>){active?.let{s->s.handler.post{
             if(!s.destroyed&&Telegram.accountId==account){
                 val p=Library.prefs();s.player.shuffleModeEnabled=p.getBoolean("shuffle",false);s.player.repeatMode=p.getInt("repeat",0).coerceIn(0,2)
                 for(i in s.player.mediaItemCount-1 downTo 0){
                     val parts=s.player.getMediaItemAt(i).mediaId.split('/')
-                    if(parts.getOrNull(0)?.toLongOrNull()==account&&parts.getOrNull(1)?.toLongOrNull()?.let{it !in selected}==true)s.player.removeMediaItem(i)
+                    if(parts.getOrNull(0)?.toLongOrNull()==account&&s.player.getMediaItemAt(i).mediaId !in selected)s.player.removeMediaItem(i)
                 }
             }
         }}}

@@ -76,10 +76,10 @@ internal data class NowUi(
     val index:Int=-1, val queueSize:Int=0
 )
 internal data class QueueUi(val index:Int,val id:String,val title:String,val artist:String,val track:Track?)
-internal data class ChatChoice(val id:Long,val name:String)
+internal data class ChatChoice(val id:SourceKey,val name:String,val canTopics:Boolean=false)
 internal data class SourcePickerUi(
-    val selected:Map<Long,String>, val choices:List<ChatChoice>, val loading:Boolean=true,
-    val saving:Boolean=false, val error:String="", val mainLimit:Int=100, val archiveLimit:Int=0
+    val selected:Map<SourceKey,String>, val choices:List<ChatChoice>, val loading:Boolean=true,
+    val saving:Boolean=false, val error:String="", val mainLimit:Int=100, val archiveLimit:Int=0, val topicChat:ChatChoice?=null
 )
 internal class ReplayUiState {
     var tracks by mutableStateOf(emptyList<Track>())
@@ -110,6 +110,8 @@ internal interface ReplayActions {
     fun openSources()
     fun loadChats(archived:Boolean)
     fun searchChats(query:String)
+    fun openTopics(choice:ChatChoice)
+    fun closeTopics()
     fun toggleSource(choice:ChatChoice)
     fun saveSources()
     fun closeSources()
@@ -243,7 +245,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         fun browseBack(){detail=sourceParent;sourceParent=null;query="";sort=if(detail?.kind=="topic")3 else state.songSort}
         fun back(){
             when {
-                state.picker!=null -> actions.closeSources()
+                state.picker!=null -> if(state.picker?.topicChat!=null)actions.closeTopics() else actions.closeSources()
                 queue -> queue=false
                 lyrics -> {lyrics=false;lyricsExpanded=false}
                 full -> full=false
@@ -255,7 +257,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         fun changeTab(t:String){tab=t;detail=null;sourceParent=null;query="";sort=state.songSort}
         fun showQueue(){queue=true}
         BackHandler(enabled=state.picker!=null||queue||lyrics||full||detail!=null||tab!="Home"){back()}
-        val sourceNames=remember(state.sources){state.sources.associate{it.chat to it.name}}
+        val sourceNames=remember(state.sources){state.sources.filter{it.topic==WHOLE_CHAT}.associate{it.chat to it.name}}
         val tracks=state.tracks
         val personal=state.personal
         val filtered=remember(tracks,detail,query,sort,personal){
@@ -347,7 +349,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                             Box(Modifier.weight(1f).fillMaxWidth()){
                                 when {
                                     !state.loaded -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
-                                    state.sources.isEmpty()&&tab!="Home"&&detail==null -> EmptyLibrary("Choose your music sources","Select the groups or channels that contain your music. Replay never scans unselected chat history.","Choose sources"){actions.openSources()}
+                                    state.sources.isEmpty()&&tab!="Home"&&detail==null -> EmptyLibrary("Choose your music sources","Select the groups, channels or individual topics that contain your music. Replay scans only selected sources.","Choose sources"){actions.openSources()}
                                     detail?.kind=="history" -> HistoryScreen(state,actions)
                                     detail!=null -> {
                                         val topicGroups=remember(tracks,detail,sourceNames){if(detail?.kind=="source")groups(tracks.filter{matches(it,detail)},"topic",sourceNames).filter{it.tracks.first().topic!=0L}else emptyList()}
@@ -502,7 +504,7 @@ private fun EmptyLibrary(title:String,description:String,button:String?=null,act
 private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Unit,onSources:()->Unit,onOpen:(BrowseSelection)->Unit,actions:ReplayActions){
     val albums=remember(state.tracks,names){groups(state.tracks,"album",names)}
     val topics=remember(state.tracks,names){groups(state.tracks,"topic",names)}
-    val counts=remember(state.tracks){state.tracks.groupingBy{it.chat}.eachCount()}
+    val counts=remember(state.tracks){buildMap<SourceKey,Int>{for(track in state.tracks){for(key in listOf(SourceKey(track.chat),SourceKey(track.chat,track.topic)))put(key,(get(key)?:0)+1)}}}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item {
             Surface(Modifier.padding(horizontal=16.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.primaryContainer){
@@ -538,7 +540,7 @@ private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Un
             }
         }
         item {SectionHeading("Music sources","Manage",onSources)}
-        items(state.sources,key={it.chat}){source->SourceCard(source,counts[source.chat]?:0){onOpen(BrowseSelection("source",source.chat.toString(),source.name))}}
+        items(state.sources,key={it.key.id}){source->SourceCard(source,counts[source.key]?:0){onOpen(if(source.topic==WHOLE_CHAT)BrowseSelection("source",source.chat.toString(),source.name)else BrowseSelection("topic",source.key.id,source.name))}}
         if(topics.isNotEmpty()){
             item {SectionHeading("Topic playlists")}
             item {LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)){
@@ -562,11 +564,11 @@ private fun SectionHeading(title:String,actionLabel:String?=null,action:()->Unit
 }
 @Composable
 private fun SourcesScreen(state:ReplayUiState,onManage:()->Unit,onOpen:(BrowseSelection)->Unit){
-    val counts=remember(state.tracks){state.tracks.groupingBy{it.chat}.eachCount()}
+    val counts=remember(state.tracks){buildMap<SourceKey,Int>{for(track in state.tracks){for(key in listOf(SourceKey(track.chat),SourceKey(track.chat,track.topic)))put(key,(get(key)?:0)+1)}}}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        item {Text("Only these sources are indexed. Topics are organized as playlists.",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        item {Text("Only selected groups, channels or individual topics are indexed.",Modifier.padding(horizontal=20.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         item {Button(onClick=onManage,modifier=Modifier.padding(horizontal=16.dp)){Glyph("plus",MaterialTheme.colorScheme.onPrimary,Modifier.size(20.dp));Spacer(Modifier.width(8.dp));Text("Manage sources")}}
-        items(state.sources,key={it.chat}){source->SourceCard(source,counts[source.chat]?:0){onOpen(BrowseSelection("source",source.chat.toString(),source.name))}}
+        items(state.sources,key={it.key.id}){source->SourceCard(source,counts[source.key]?:0){onOpen(if(source.topic==WHOLE_CHAT)BrowseSelection("source",source.chat.toString(),source.name)else BrowseSelection("topic",source.key.id,source.name))}}
     }
 }
 @Composable
@@ -574,7 +576,7 @@ private fun SourceCard(source:Source,count:Int,onClick:()->Unit){
     Surface(onClick=onClick,modifier=Modifier.padding(horizontal=16.dp).fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainer){
         Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){Glyph("folder",MaterialTheme.colorScheme.onPrimaryContainer,Modifier.size(26.dp))}
-            Column(Modifier.weight(1f)){Text(source.name,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("$count tracks",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+            Column(Modifier.weight(1f)){Text(source.name,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("$count tracks"+if(source.topic==WHOLE_CHAT)"" else " · Topic",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)}
             Glyph("chevron",MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -1070,36 +1072,41 @@ private fun QueueItems(state:ReplayUiState,actions:ReplayActions,modifier:Modifi
 }
 @Composable
 private fun SourcePicker(picker:SourcePickerUi,actions:ReplayActions){
-    var query by remember{mutableStateOf("")}
-    val choices=remember(picker.choices,picker.selected,query){
-        (picker.choices.associateBy{it.id}+picker.selected.mapValues{ChatChoice(it.key,it.value)}).values
+    var query by remember(picker.topicChat?.id){mutableStateOf("")}
+    val choices=remember(picker.choices,picker.selected,query,picker.topicChat){
+        (picker.selected.mapValues{ChatChoice(it.key,it.value)}+picker.choices.associateBy{it.id}).values
+            .filter{if(picker.topicChat!=null)it.id.chat==picker.topicChat.id.chat&&it.id.topic!=WHOLE_CHAT else it.id.topic==WHOLE_CHAT||it.id in picker.selected}
             .filter{it.name.contains(query.trim(),ignoreCase=true)}
             .sortedWith(compareByDescending<ChatChoice>{it.id in picker.selected}.thenBy{it.name.lowercase(Locale.ROOT)})
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-            GlyphButton("back","Cancel source selection",enabled=!picker.saving){actions.closeSources()}
+            GlyphButton("back","Back",enabled=!picker.saving){if(picker.topicChat!=null)actions.closeTopics() else actions.closeSources()}
             Column(Modifier.weight(1f)){
-                Text("Music sources",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                Text(picker.topicChat?.name?:"Music sources",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                 Text("${picker.selected.size} selected",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Button(onClick={actions.saveSources()},enabled=!picker.loading&&!picker.saving){Text("Save")}
         }
-        Text("Choose the groups or channels containing your music. Only selected histories are indexed.",Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp),singleLine=true,shape=RoundedCornerShape(18.dp),placeholder={Text("Find chat by title")},leadingIcon={Glyph("search",MaterialTheme.colorScheme.onSurfaceVariant)},trailingIcon={GlyphButton("search","Search known Telegram chats",enabled=query.isNotBlank()&&!picker.loading&&!picker.saving){actions.searchChats(query)}})
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Text(if(picker.topicChat!=null)"Choose individual topics. Selecting one replaces the whole-group selection." else "Select a whole group or channel, or open Topics to index only the conversations you want.",Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp),singleLine=true,shape=RoundedCornerShape(18.dp),placeholder={Text(if(picker.topicChat!=null)"Find topic" else "Find chat by title")},leadingIcon={Glyph("search",MaterialTheme.colorScheme.onSurfaceVariant)},trailingIcon={if(picker.topicChat==null)GlyphButton("search","Search known Telegram chats",enabled=query.isNotBlank()&&!picker.loading&&!picker.saving){actions.searchChats(query)}})
+        if(picker.topicChat==null)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedButton(onClick={actions.loadChats(false)},enabled=!picker.loading&&!picker.saving,modifier=Modifier.weight(1f)){Text("More chats")}
             OutlinedButton(onClick={actions.loadChats(true)},enabled=!picker.loading&&!picker.saving,modifier=Modifier.weight(1f)){Text("Archived")}
         }
         if(picker.loading||picker.saving)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(picker.error.isNotBlank())Text(picker.error,Modifier.padding(16.dp),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-        if(choices.isEmpty()&&!picker.loading)Text("No matching groups or channels. Try the search button or load more chats.",Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium)
+        if(choices.isEmpty()&&!picker.loading)Text(if(picker.topicChat!=null)"No matching topics." else "No matching groups or channels. Try the search button or load more chats.",Modifier.padding(20.dp),style=MaterialTheme.typography.bodyMedium)
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=6.dp)){
-            items(choices,key={it.id}){choice->
+            items(choices,key={it.id.id}){choice->
                 val selected=choice.id in picker.selected
                 Row(Modifier.fillMaxWidth().clickable(enabled=!picker.saving){actions.toggleSource(choice)}.padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center){Glyph("folder",MaterialTheme.colorScheme.onSurfaceVariant)}
-                    Text(choice.name,Modifier.weight(1f),maxLines=3,overflow=TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f)){
+                        Text(choice.name,maxLines=3,overflow=TextOverflow.Ellipsis)
+                        Text(if(choice.id.topic==WHOLE_CHAT)"Entire chat" else "Topic",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if(choice.canTopics&&choice.id.topic==WHOLE_CHAT)TextButton(onClick={actions.openTopics(choice)},enabled=!picker.loading&&!picker.saving){Text("Topics")}
                     Checkbox(checked=selected,onCheckedChange={actions.toggleSource(choice)},enabled=!picker.saving)
                 }
             }
