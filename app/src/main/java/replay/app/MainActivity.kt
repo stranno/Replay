@@ -336,7 +336,7 @@ class MainActivity:ComponentActivity(){
         }}}
         override fun saveSources()=savePicker()
         override fun closeSources(){if(ui.picker?.saving!=true){pickerGeneration++;ui.picker=null}}
-        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"))){_,i->when(i){0,1->{this@MainActivity.sync(i==1);MetadataIndexer.resume(true)};2->metadataProgress();3->metadataNetwork()}}.show()}
+        override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"),"Enricher catalog")){_,i->when(i){0,1->{this@MainActivity.sync(i==1);MetadataIndexer.resume(true)};2->metadataProgress();3->metadataNetwork();4->catalogSettings()}}.show()}
         override fun settings()=this@MainActivity.settings()
         override fun audio()=advancedMenus.audio()
         override fun advanced()=advancedMenus.playback()
@@ -364,6 +364,36 @@ class MainActivity:ComponentActivity(){
             }
             .setNegativeButton("Clear online cache"){_,_->AlertDialog.Builder(this).setTitle("Clear downloaded lyrics?").setMessage("Embedded lyrics and timing offsets are retained. If the personal lyrics cache is enabled, previously uploaded lyrics can be restored.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->Lyrics.clearRemote()}.show()}
             .show()
+    }
+    private fun catalogSettings(){
+        val account=Telegram.accountId;if(account==0L)return
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(8),dp(18),dp(8))}
+        val enabled=Switch(this).apply{text="Import Enricher catalogs during library sync";isChecked=CatalogImporter.enabled(account)}
+        box.addView(enabled)
+        box.addView(text("Catalogs are optional metadata from selected Telegram sources. Only your own user ID is trusted by default. A post attributed to a channel may have been sent by any of its administrators. Explicitly trust only senders you control or know. Imports wait for idle playback and follow the metadata network setting.",14f))
+        val sources=Library.sources(account).distinctBy{it.chat}.filter{it.chat< -1000000000000L}
+        val trusted=CatalogImporter.trusted(account)
+        val checks=sources.map{s->
+            CheckBox(this).apply{text="Trust channel sender: ${s.name} (${s.chat})";isChecked=s.chat.toString() in trusted;box.addView(this)} to s.chat.toString()
+        }
+        val other=EditText(this).apply{
+            hint="Other trusted sender IDs (comma-separated)"
+            setText(trusted.filter{v->sources.none{it.chat.toString()==v}}.joinToString(","))
+            inputType=android.text.InputType.TYPE_CLASS_TEXT
+        }
+        box.addView(other)
+        box.addView(text(CatalogImporter.debug(),14f))
+        val dialog=AlertDialog.Builder(this).setTitle("Enricher catalog").setView(ScrollView(this).apply{addView(box)})
+            .setPositiveButton("Save and sync",null).setNegativeButton("Cancel",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val ids=other.text.toString().split(',',' ','\n',';').filter{it.isNotBlank()}
+            if(ids.any{it.toLongOrNull()?.let{v->v<=0L&&v>=-1000000000000L}!=false}||ids.size>64){other.error="Use Telegram numeric user IDs or TDLib channel IDs";return@setOnClickListener}
+            val selected=(ids.map{it.toLong().toString()}+checks.filter{it.first.isChecked}.map{it.second}).toSet()
+            if(account!=Telegram.accountId){dialog.dismiss();return@setOnClickListener}
+            CatalogImporter.configure(account,enabled.isChecked,selected)
+            dialog.dismiss();sync()
+        }}
+        dialog.show()
     }
     private fun metadataNetwork(){
         AlertDialog.Builder(this).setTitle("Metadata indexing network")
@@ -474,8 +504,8 @@ class MainActivity:ComponentActivity(){
             .setNeutralButton("Info"){_,_->AlertDialog.Builder(this).setMessage("High quality prefers lossless, then higher estimated bitrate. Data saver prefers a lighter MP3, otherwise the smallest alternative. A song with one file is unchanged. The current playback queue is kept; select a song again to use the new quality.").setPositiveButton("OK",null).show()}.show()
     }
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
-    override fun onResume(){super.onResume();foreground=true;connectPlayback();handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
-    override fun onPause(){foreground=false;MetadataIndexer.foreground(false);handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request();super.onPause()}
+    override fun onResume(){super.onResume();foreground=true;connectPlayback();handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);CatalogImporter.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
+    override fun onPause(){foreground=false;MetadataIndexer.foreground(false);CatalogImporter.foreground(false);handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request();super.onPause()}
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==718)updater.permissionResult()

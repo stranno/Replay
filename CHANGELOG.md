@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+- Add opt-in ReplayCatalogV1 import from Enricher in selected channels and forum topics, with explicit sender trust, bounded strict JSON/gzip/JPEG validation, checked MTProto/TDLib ID mapping, incremental per-source cursors, and physical audio identity verification.
+- Apply catalog tags, shared artwork, embedded lyrics and finite ReplayGain in existing storage. Keep missing-field fallback and native playback independent of Enricher. Retain additional whitelisted tags for later UI use.
+- Prefer explicit recording identities within a chat/topic, validate duration compatibility, and preserve native heuristic grouping only for untagged files.
+- Keep the existing foreground session explicitly when task removal is opted in and playback is ongoing; stop idle or opted-out playback. Add catalog diagnostics, migration and host protocol regression checks.
+
 ## 0.5.9
 - Stop playback and release the media session, foreground notification and speculative audio transfers when Replay is removed from recent apps by default, including if external controllers remain connected. Persist the saved queue, position and listening history using the existing local policy before releasing the player. Preserve Telegram authentication, caches, Home and screen-lock playback.
 - Add a device-local opt-in to retain Media3's normal background playback after task removal under Advanced playback → Playback preferences. Guard teardown against duplicate releases and late planner/player callbacks.

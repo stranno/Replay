@@ -7,17 +7,24 @@ import java.util.*;
 public final class QualityVariants {
     private QualityVariants() {}
     public static final class Entry {
-        public final String key, scope, title, artist, album, stem, format;
+        public final String key, scope, title, artist, album, stem, format, recordingId;
         public final int seconds;
-        public final long bytes;
+        public final long bytes, durationMs, measuredBitrate;
         public Entry(String key, String scope, String title, String artist, String album,
                      String filename, String format, int seconds, long bytes) {
+            this(key,scope,title,artist,album,filename,format,seconds,bytes,"",0,0);
+        }
+        public Entry(String key, String scope, String title, String artist, String album,
+                     String filename, String format, int seconds, long bytes, String recordingId,
+                     long durationMs,long measuredBitrate) {
+            this.recordingId=recordingId;this.durationMs=durationMs>0?durationMs:seconds*1000L;
+            this.measuredBitrate=measuredBitrate;
             this.key=key; this.scope=scope; this.title=norm(title); this.artist=norm(artist);
             this.album=norm(album); this.format=format; this.seconds=seconds; this.bytes=bytes;
             int dot=filename.lastIndexOf('.');
             this.stem=norm(dot>0?filename.substring(0,dot):filename);
         }
-        public double rate() { return seconds>0 && bytes>0 ? bytes*8.0/seconds : 0; }
+        public double rate() { return measuredBitrate>0?measuredBitrate:durationMs>0 && bytes>0 ? bytes*8000.0/durationMs : 0; }
     }
     static String norm(String text) {
         // Android's regex engine does not support Java's inline (?U) flag.
@@ -47,6 +54,13 @@ public final class QualityVariants {
         Map<List<String>,List<Entry>> buckets=new LinkedHashMap<>();
         List<List<Entry>> result=new ArrayList<>();
         for(Entry e:rows) {
+            if(!e.recordingId.isEmpty()) {
+                // Explicit identities never mix with heuristic buckets, nor with
+                // another explicit recording ID even when all textual tags match.
+                if(e.durationMs<=0||e.bytes<=0){result.add(Collections.singletonList(e));continue;}
+                buckets.computeIfAbsent(Arrays.asList(e.scope,"explicit",e.recordingId),k->new ArrayList<>()).add(e);
+                continue;
+            }
             if(e.title.isEmpty()||e.artist.isEmpty()||e.seconds<=0||e.bytes<=0||
                     (e.album.isEmpty()&&e.stem.isEmpty())) {
                 result.add(Collections.singletonList(e)); continue;
@@ -55,11 +69,11 @@ public final class QualityVariants {
             buckets.computeIfAbsent(key,k->new ArrayList<>()).add(e);
         }
         for(List<Entry> bucket:buckets.values()) {
-            bucket.sort(Comparator.comparingInt((Entry e)->e.seconds).thenComparing(e->e.key));
-            List<Entry> group=null; int first=0;
+            bucket.sort(Comparator.comparingLong((Entry e)->e.durationMs).thenComparing(e->e.key));
+            List<Entry> group=null; long first=0;
             for(Entry e:bucket) {
-                if(group==null||e.seconds-first>2) {
-                    group=new ArrayList<>(); result.add(group); first=e.seconds;
+                if(group==null||e.durationMs-first>2000) {
+                    group=new ArrayList<>(); result.add(group); first=e.durationMs;
                 }
                 group.add(e);
             }

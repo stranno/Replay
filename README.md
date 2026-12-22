@@ -252,11 +252,54 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 - Enable Account sync on one device; wait for its Saved Messages document. Enable on a second device using the same account. Verify settings, sources, favorites, playlists, history and positions restore. Make independent changes on both devices, sync again, verify counts do not double and unrelated Saved Messages remain untouched. Disable sync and verify local functionality persists.
 - Test an offline launch and reconnect, and confirm the existing updater/signature and cold streaming diagnostics still work.
 
+## Enricher catalog (Replay 0.6)
+
+Replay can optionally import the [ReplayCatalogV1 protocol](https://github.com/stranno/Enricher/blob/main/docs/REPLAY-CATALOG.md)
+from Enricher 0.1.6 or later. No separate Telegram group, database upload to
+Saved Messages, or PC connection is necessary. Enricher publishes a compressed
+catalog document in the same source/topic as its music.
+
+1. Select the music chat or topic normally, then open the library refresh
+   menu → **Enricher catalog**. Enable imports. The account owner's user
+   identity is trusted by default. For posts sent as a channel, explicitly
+   check that channel's sender if you control/trust its administrators; other
+   trusted numeric sender IDs can be entered manually. These settings are local.
+2. Tap **Save and sync** with playback idle and on an allowed metadata network.
+   On the first use Replay scans selected history headers for catalogs after
+   ordinary audio indexing. Later syncs resume a separate incremental checkpoint.
+   Catalog batches are verified and matched to live indexed audio messages.
+   No audio is downloaded by the importer. Invalid or unavailable records fall
+   back to the existing metadata indexer.
+3. In DBG, inspect **Catalog** (documents received, imported/retained entries,
+   rejected and skipped records). Play a known FLAC/MP3 pair using High quality
+   and Data saver. Explicit recording identity takes precedence over textual
+   matching; different explicit IDs or incompatible durations cannot group.
+4. Repeat Sync now: previously validated document IDs/digests are not downloaded
+   again. Try a topic without catalogs to confirm autonomous indexing still works.
+   If a scan is deferred by playback, connectivity or the allowed network, use
+   Sync now again once idle, or reopen the library.
+
+Catalogs are advisory; access to audio is still checked through Telegram.
+Import requires a trusted actual sender, matching chat/topic, exact filename,
+document size and indexed TDLib unique file identity. TDLib does not expose a
+separate MTProto document ID in its audio/document object; the supplied ID is
+retained for diagnostics/compatibility, not decoded from opaque remote IDs.
+A SHA-256 digest checks integrity, not authorship. Imported metadata is stored
+in the existing library and artwork/lyric caches: no new database file and
+no changes to listening history, favorites or Telegram credentials. Lyrics
+not present in a catalog remain unknown until the native extractor verifies
+them during ordinary playback or prefetch. Complete core metadata does not
+trigger an extra audio download solely for missing optional lyrics; records
+with missing core tags or incomplete artwork remain eligible for native indexing. Additional
+whitelisted tags are retained for future library features. The initial setting
+is **off**, pending real TDL/TDLib end-to-end testing. Clearing metadata also
+resets catalog imports; disable the option before a native-index-only benchmark.
+
 ## Known limitations / roadmap
 
-- Real-device lifecycle regression checks: while playing, remove Replay from recents with the new option off, including with a connected watch/car. Check audio and active multimedia controls stop, then immediately reopen and restore the saved queue paused. With the option on, removal during playback continues playback; Home/lock work in both modes. Keep the existing login, index, audio cache and history.
+- Real-device lifecycle regression checks: while playing, remove Replay from recents with the option off, including with a connected watch/car. Check audio and active multimedia controls stop, then immediately reopen and restore the saved queue paused. With the option on, removal during playback continues playback; Home/lock work in both modes. Keep the existing login, index, audio cache and history.
 - The initial index scans message headers/history only in selected chats or individual forum topics, including non-audio headers, so it recognizes audio documents as well as native Telegram audio. Filtered searches and FTS/paging optimization are future work. Forum grouping uses the actual message topic field when available; verify on device. Old edits/deletions that TDLib does not deliver as updates are not guaranteed to be reconciled; full audit is future work.
-- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. MusicBrainz, offline pins, automatic restoration of the saved queue on launch (manual paused restore is already available), seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
+- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. MusicBrainz, offline pins, automatic restoration of the saved queue on launch (manual paused restore is already available), seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
 - Cache/prefetch behavior needs real-device stress testing, especially concurrent downloads, sparse TDLib files, reconnection, and the final storage limit. No second Media3 disk cache is used. Download priority and cache target are heuristics rather than guarantees.
 - Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. The service now restores an existing login and browses the local index; initial login and full index sync still use the phone. Large collections are grouped into ranges, browse artwork is omitted, and car-specific queue expansion and voice search require further work. No wearable-specific UI, yet.
 
@@ -268,4 +311,4 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 - When playback is more mature, profile redundant GetFile queries on frequent TDLib file updates. Coalesce progress notifications or use observed file state safely, preserve the bounded fallback and compare CPU/battery and starvation metrics on mobile and Wi-Fi.
 - Investigate persistent unverified audio cache rows without removing unverified files by hand. Consider DBG wait offsets, available prefixes and startup bytes, and per-track attribution of seek and startup events.
 - Replay Watch: lightweight Wear OS companion controls for the phone session, optional tile and ongoing activity/icon; locally projected playback position and event-based synchronization. A standalone Telegram client on the watch is deferred.
-- Replay Enricher integration (companion PC tool under separate development): optionally store an MP3 derivative of lossless sources (Enricher defaults to 128 kbps), supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. Consume versioned Enricher manifests for tags, stable recording IDs, artwork and lyrics when available; retain Replay's own metadata indexer as fallback. Agree the shared manifest contract with Enricher before implementing it.
+- Replay Enricher integration follow-up (consumer introduced in 0.6): optionally store an MP3 derivative of lossless sources (Enricher defaults to 128 kbps), supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. Use versioned Enricher manifests for tags, stable recording IDs, artwork and lyrics when available; retain Replay's own metadata indexer as fallback. Validate real Telegram exports; improve use of retained album-artist, track/disc and MusicBrainz tags. The first protocol is ReplayCatalogV1.

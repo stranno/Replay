@@ -18,10 +18,11 @@ class TaskRemovalWiringTest(unittest.TestCase):
         self.assertIn('putBoolean("continueOnTaskRemoval",keepPlaying.isChecked)', MENUS)
         self.assertNotIn('Option("playback","continueOnTaskRemoval"', SYNC)
 
-    def test_opt_in_delegates_to_media3_and_default_releases(self):
+    def test_opt_in_keeps_active_session_and_default_releases(self):
         body = SERVICE.split("override fun onTaskRemoved(rootIntent:Intent?)", 1)[1].split("private fun closePlayback()", 1)[0]
-        self.assertIn("if(AudioOptions.continueOnTaskRemoval())", body)
-        self.assertLess(body.index("super.onTaskRemoved(rootIntent)"), body.index("return"))
+        self.assertIn("if(AudioOptions.continueOnTaskRemoval()&&!destroyed&&player.playWhenReady", body)
+        self.assertNotIn("super.onTaskRemoved(rootIntent)", body)
+        self.assertIn("keeping media session", body)
         self.assertLess(body.index("return"), body.index("closePlayback()"))
         self.assertLess(body.index("closePlayback()"), body.index("stopForeground(STOP_FOREGROUND_REMOVE)"))
         self.assertLess(body.index("stopForeground(STOP_FOREGROUND_REMOVE)"), body.index("stopSelf()"))

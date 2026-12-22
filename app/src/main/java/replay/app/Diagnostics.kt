@@ -173,6 +173,7 @@ object Diagnostics {
                 appendLine("PSS: ${String.format(Locale.US,"%.1f",mem)} MiB | process CPU: ${usage?.let{String.format(Locale.US,"%.1f%%",it)}?:"—"} (one core=100%)")
                 appendLine("Queue: ${p?.mediaItemCount?:0} | indexer: ${if(Indexer.busy)"active" else "idle"}")
                 appendLine("Last index: $indexSummary")
+                appendLine(CatalogImporter.debug())
                 appendLine("Metadata index: ${MetadataIndexer.debug()}")
                 appendLine(MetadataIndexer.transferDebug())
                 appendLine(MetadataIndexer.benchmarkDebug())

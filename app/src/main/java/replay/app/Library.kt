@@ -29,7 +29,7 @@ fun normalizeSources(selected:Map<SourceKey,String>):Map<SourceKey,String> =
     selected.filterKeys{it.topic==WHOLE_CHAT||SourceKey(it.chat) !in selected}
 data class Track(val account: Long, val chat: Long, val message: Long, val topic: Long, val playlist: String,
                  val title: String, val artist: String, val album: String, val name: String, val duration: Int,
-                 val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "", val genre:String = "") {
+                 val mime: String, val size: Long, val fileId: Int, val unique: String, val lyrics: String = "", val genre:String = "", val recordingId:String="",val recordingDuration:Long=0,val catalogBitrate:Long=0) {
     val key get() = "$account/$chat/$message"
     val formatLabel get() = AudioFormatLabel.of(name,mime)
     fun item(includeArtwork:Boolean=true): MediaItem = MediaItem.Builder().setMediaId(key).setUri("replay://track/$key")
@@ -40,17 +40,18 @@ object Library {
     private lateinit var helper: SQLiteOpenHelper
     fun init(c: Context) {
         app = c.applicationContext
-        helper = object : SQLiteOpenHelper(app,"library.db",null,6) {
+        helper = object : SQLiteOpenHelper(app,"library.db",null,7) {
 
             override fun onCreate(db: SQLiteDatabase) {
                 createSources(db)
-                db.execSQL("CREATE TABLE tracks(account INTEGER, chat INTEGER, message INTEGER, topic INTEGER, playlist TEXT, title TEXT, artist TEXT, album TEXT, name TEXT, duration INTEGER, mime TEXT, size INTEGER, fileId INTEGER, uniqueId TEXT, lyrics TEXT DEFAULT '', genre TEXT DEFAULT '', PRIMARY KEY(account,chat,message))")
+                db.execSQL("CREATE TABLE tracks(account INTEGER, chat INTEGER, message INTEGER, topic INTEGER, playlist TEXT, title TEXT, artist TEXT, album TEXT, name TEXT, duration INTEGER, mime TEXT, size INTEGER, fileId INTEGER, uniqueId TEXT, lyrics TEXT DEFAULT '', genre TEXT DEFAULT '', recordingId TEXT DEFAULT '', recordingDuration INTEGER DEFAULT 0, catalogBitrate INTEGER DEFAULT 0, PRIMARY KEY(account,chat,message))")
                 db.execSQL("CREATE INDEX tracks_playlist ON tracks(account,chat,topic,message)")
                 db.execSQL("CREATE INDEX tracks_title ON tracks(account,title COLLATE NOCASE)")
                 db.execSQL("CREATE TABLE cache(account INTEGER, fileId INTEGER, uniqueId TEXT, touched INTEGER, PRIMARY KEY(account,fileId))")
                 createMetadata(db)
                 createSourceTags(db)
                 createGain(db)
+                createCatalog(db)
             }
             override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
                 if(oldVersion<6){
@@ -77,6 +78,12 @@ object Library {
                     createGain(db)
                     // Revisit metadata locally where still cached. Audio, existing tags and artwork are retained.
                     db.execSQL("DELETE FROM metadata_status WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.account=metadata_status.account AND t.chat=metadata_status.chat AND t.message=metadata_status.message AND (lower(t.name) LIKE '%.flac' OR lower(t.name) LIKE '%.mp3' OR lower(t.name) LIKE '%.ogg' OR lower(t.name) LIKE '%.oga' OR lower(t.name) LIKE '%.opus'))")
+                }
+                if(oldVersion<7){
+                    db.execSQL("ALTER TABLE tracks ADD COLUMN recordingId TEXT DEFAULT ''")
+                    db.execSQL("ALTER TABLE tracks ADD COLUMN recordingDuration INTEGER DEFAULT 0")
+                    db.execSQL("ALTER TABLE tracks ADD COLUMN catalogBitrate INTEGER DEFAULT 0")
+                    createCatalog(db)
                 }
             }
         }
@@ -121,13 +128,14 @@ object Library {
                     val v=ContentValues().apply{
                         put("title",tags?.first?.ifBlank{c.getString(3).substringBeforeLast('.')}?:c.getString(3).substringBeforeLast('.'))
                         put("artist",tags?.second.orEmpty());put("duration",tags?.third?:0)
-                        put("album","");put("genre","")
+                        put("album","");put("genre","");put("recordingId","");put("recordingDuration",0L);put("catalogBitrate",0L)
                     }
                     count+=d.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("$account","$chat","$message",unique))
                 }
             }
             d.delete("audio_gain","account=?",arrayOf("$account"))
             d.delete("metadata_status","account=?",arrayOf("$account"))
+            for(table in listOf("catalog_entries","catalog_scan","catalog_documents"))d.delete(table,"account=?",arrayOf("$account"))
             d.setTransactionSuccessful()
             return count
         }finally{d.endTransaction()}
@@ -136,14 +144,14 @@ object Library {
         db.execSQL("CREATE TABLE metadata_status(account INTEGER,chat INTEGER,message INTEGER,uniqueId TEXT,state TEXT,retry INTEGER,PRIMARY KEY(account,chat,message))")
     }
     private val db get() = helper.writableDatabase
-    private fun readTrack(c:android.database.Cursor)=Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15))
+    private fun readTrack(c:android.database.Cursor)=Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15),c.getString(16),c.getLong(17),c.getLong(18))
     data class MetadataCandidate(val track:Track,val finishing:Boolean)
     fun metadataCandidates(account:Long,excluded:Set<String>,limit:Int):List<MetadataCandidate>{
         val args=mutableListOf("$account","${System.currentTimeMillis()}")
         val exclusion=if(excluded.isEmpty())"" else " AND t.uniqueId NOT IN ("+excluded.joinToString(","){"?"}+")"
         args.addAll(excluded);args.add("$limit")
         val sql="SELECT t.*,COALESCE(m.state,'PENDING') FROM tracks t LEFT JOIN metadata_status m ON m.account=t.account AND m.chat=t.chat AND m.message=t.message AND m.uniqueId=t.uniqueId WHERE t.account=? AND t.uniqueId<>'' AND EXISTS (SELECT 1 FROM sources s WHERE s.account=t.account AND s.chat=t.chat AND (s.topic=-1 OR s.topic=t.topic)) AND (m.state IS NULL OR (m.state IN ('PARTIAL','RETRY') AND m.retry<=?))"+exclusion+" ORDER BY CASE WHEN m.state='PARTIAL' THEN 1 ELSE 0 END,COALESCE(m.retry,0),t.chat,t.message LIMIT ?"
-        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(MetadataCandidate(readTrack(c),c.getString(16)=="PARTIAL"))}}
+        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(MetadataCandidate(readTrack(c),c.getString(19)=="PARTIAL"))}}
     }
     fun metadataMark(t:Track,state:String,retry:Long=0){
         db.execSQL("INSERT OR REPLACE INTO metadata_status SELECT account,chat,message,uniqueId,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=? AND (?='READY' OR NOT EXISTS (SELECT 1 FROM metadata_status m WHERE m.account=tracks.account AND m.chat=tracks.chat AND m.message=tracks.message AND m.uniqueId=tracks.uniqueId AND m.state='READY'))",arrayOf(state,retry,t.account,t.chat,t.message,t.unique,state))
@@ -166,13 +174,21 @@ object Library {
             }
             // Keep overlapping tracks and their enriched tags when narrowing a group to topics.
             d.execSQL("DELETE FROM tracks WHERE account=? AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat AND (s.topic=-1 OR s.topic=tracks.topic))",arrayOf(account))
-            for(table in listOf("audio_gain","source_tags","metadata_status"))
+            for(table in listOf("audio_gain","source_tags","metadata_status","catalog_entries"))
                 d.execSQL("DELETE FROM $table WHERE account=? AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.account=$table.account AND t.chat=$table.chat AND t.message=$table.message)",arrayOf(account))
+            for(table in listOf("catalog_scan","catalog_documents"))
+                d.execSQL("DELETE FROM $table WHERE account=? AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.account=$table.account AND s.chat=$table.chat AND s.topic=$table.scope)",arrayOf(account))
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
     }
     fun resetCheckpoints(account:Long){db.execSQL("UPDATE sources SET checkpoint=0,cursor=0,high=0 WHERE account=?",arrayOf(account))}
-    fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) { for((id,name) in topics) db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(TextRepair.clean(name),account,chat,id)) }
+    fun updateTopics(account:Long,chat:Long,topics:Map<Long,String>) {
+        // Preserve previously indexed General rows when the current forum API
+        // explicitly identifies General as 1 or its legacy shifted identity.
+        val general=if(0L in topics)null else topics.keys.firstOrNull{it==1L||it==(1L shl 20)}
+        if(general!=null&&isSelected(account,chat,general))db.execSQL("UPDATE tracks SET topic=? WHERE account=? AND chat=? AND topic=0",arrayOf(general,account,chat))
+        for((id,name) in topics)db.execSQL("UPDATE tracks SET playlist=? WHERE account=? AND chat=? AND topic=?",arrayOf(TextRepair.clean(name),account,chat,id))
+    }
     fun isSelected(account: Long, chat: Long) = db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=?",arrayOf("$account","$chat")).use { it.moveToFirst() }
     fun isSelected(account:Long,chat:Long,topic:Long)=db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=? AND (topic=-1 OR topic=?)",arrayOf("$account","$chat","$topic")).use{it.moveToFirst()}
     fun hasSource(account:Long,key:SourceKey)=db.rawQuery("SELECT 1 FROM sources WHERE account=? AND chat=? AND topic=?",arrayOf("$account","${key.chat}","${key.topic}")).use{it.moveToFirst()}
@@ -184,7 +200,7 @@ object Library {
             sql+=" AND (title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')"; repeat(4){args.add(pattern)}
         }
         sql+=if(playlist==null) " ORDER BY title COLLATE NOCASE,chat,message" else " ORDER BY message"
-        return db.rawQuery(sql,args.toTypedArray()).use { c -> buildList { while(c.moveToNext()) add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15))) } }
+        return db.rawQuery(sql,args.toTypedArray()).use { c -> buildList { while(c.moveToNext()) add(readTrack(c)) } }
     }
     data class Playlist(val chat:Long,val topic:Long,val name:String,val count:Int)
     fun playlists(account:Long)=db.rawQuery("SELECT chat,topic,playlist,count(*) FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat AND (s.topic=-1 OR s.topic=tracks.topic)) GROUP BY chat,topic ORDER BY playlist COLLATE NOCASE",arrayOf("$account")).use{c->buildList{while(c.moveToNext())add(Playlist(c.getLong(0),c.getLong(1),c.getString(2),c.getInt(3)))}}
@@ -197,24 +213,31 @@ object Library {
         val args=mutableListOf("$account");var sql="SELECT * FROM tracks WHERE account=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat AND (s.topic=-1 OR s.topic=tracks.topic))"
         if(playlist!=null){sql+=" AND chat=? AND topic=? ORDER BY message";args.add("${playlist.first}");args.add("${playlist.second}")}else sql+=" ORDER BY title COLLATE NOCASE,chat,message"
         sql+=" LIMIT ? OFFSET ?";args.add("$size");args.add("$start")
-        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15)))}}
+        return db.rawQuery(sql,args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(readTrack(c))}}
     }
     fun track(key: String): Track? {
         val p=key.split('/').map { it.toLongOrNull() ?: return null }; if(p.size!=3) return null
         if(p[0]!=Telegram.accountId || !isSelected(p[0],p[1])) return null
-        return db.rawQuery("SELECT * FROM tracks WHERE account=? AND chat=? AND message=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat AND (s.topic=-1 OR s.topic=tracks.topic))",p.map{it.toString()}.toTypedArray()).use { c -> if(!c.moveToFirst()) null else Track(c.getLong(0),c.getLong(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9),c.getString(10),c.getLong(11),c.getInt(12),c.getString(13),c.getString(14),c.getString(15)) }
+        return db.rawQuery("SELECT * FROM tracks WHERE account=? AND chat=? AND message=? AND EXISTS (SELECT 1 FROM sources s WHERE s.account=tracks.account AND s.chat=tracks.chat AND (s.topic=-1 OR s.topic=tracks.topic))",p.map{it.toString()}.toTypedArray()).use { c -> if(!c.moveToFirst()) null else readTrack(c) }
     }
     fun put(original: Track) {
         val t=original.copy(title=TextRepair.clean(original.title),artist=TextRepair.clean(original.artist),album=TextRepair.clean(original.album),name=TextRepair.clean(original.name),genre=TextRepair.clean(original.genre),playlist=TextRepair.clean(original.playlist))
         val d=db;d.beginTransaction();try{
             if(!isSelected(t.account,t.chat,t.topic)){d.setTransactionSuccessful();return}
+            val old=track(t.key)
+            if(old!=null&&(old.unique!=t.unique||old.size!=t.size||old.name!=t.name||old.topic!=t.topic)){
+                val args=arrayOf("${t.account}","${t.chat}","${t.message}")
+                for(table in listOf("catalog_entries","audio_gain","metadata_status"))d.delete(table,"account=? AND chat=? AND message=?",args)
+                d.execSQL("UPDATE tracks SET recordingId='',recordingDuration=0,catalogBitrate=0,title=?,artist=?,album='',genre='',lyrics='',duration=? WHERE account=? AND chat=? AND message=?",arrayOf(t.title,t.artist,t.duration,t.account,t.chat,t.message))
+                // Explicit verification can reconsider old catalogs after the live identity changes.
+            }
             db.execSQL("INSERT OR IGNORE INTO tracks(account,chat,message,topic,playlist,title,artist,album,name,duration,mime,size,fileId,uniqueId) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM sources WHERE account=? AND chat=? AND (topic=-1 OR topic=?))",arrayOf(t.account,t.chat,t.message,t.topic,t.playlist,t.title,t.artist,t.album,t.name,t.duration,t.mime,t.size,t.fileId,t.unique,t.account,t.chat,t.topic))
-            db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,genre=CASE WHEN uniqueId<>? THEN '' ELSE genre END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
+            db.execSQL("UPDATE tracks SET topic=?,playlist=?,title=CASE WHEN uniqueId<>? OR title='' THEN ? ELSE title END,artist=CASE WHEN uniqueId<>? OR artist='' THEN ? ELSE artist END,name=?,duration=CASE WHEN recordingDuration>0 THEN duration WHEN ? > 0 THEN ? ELSE duration END,mime=?,size=?,fileId=?,album=CASE WHEN uniqueId<>? THEN '' ELSE album END,lyrics=CASE WHEN uniqueId<>? THEN '' ELSE lyrics END,genre=CASE WHEN uniqueId<>? THEN '' ELSE genre END,uniqueId=? WHERE account=? AND chat=? AND message=?",arrayOf(t.topic,t.playlist,t.unique,t.title,t.unique,t.artist,t.name,t.duration,t.duration,t.mime,t.size,t.fileId,t.unique,t.unique,t.unique,t.unique,t.account,t.chat,t.message))
             db.execSQL("INSERT OR REPLACE INTO source_tags SELECT account,chat,message,uniqueId,?,?,? FROM tracks WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf(t.title,t.artist,t.duration,t.account,t.chat,t.message,t.unique))
             d.setTransactionSuccessful()
         }finally{d.endTransaction()}
     }
-    fun remove(account:Long,chat:Long,message:Long) { db.delete("audio_gain","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("source_tags","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("metadata_status","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
+    fun remove(account:Long,chat:Long,message:Long) { db.delete("catalog_entries","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("audio_gain","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("source_tags","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("metadata_status","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")); db.delete("tracks","account=? AND chat=? AND message=?",arrayOf("$account","$chat","$message")) }
     fun page(account:Long,s:Source,rows:List<Track>,cursor:Long,high:Long,finished:Boolean) {
         val d=db; d.beginTransaction(); try { if(hasSource(account,s.key)) {
             rows.forEach(::put)
@@ -223,8 +246,59 @@ object Library {
         };d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
     fun updateTags(t:Track,title:String?,artist:String?,album:String?,duration:Int,lyrics:String?,genre:String?=null) {
-        val v=ContentValues(); if(!title.isNullOrBlank())v.put("title",TextRepair.clean(title)); if(!artist.isNullOrBlank())v.put("artist",TextRepair.clean(artist)); if(!album.isNullOrBlank())v.put("album",TextRepair.clean(album)); if(duration>0)v.put("duration",duration); if(!lyrics.isNullOrBlank())v.put("lyrics",lyrics); if(!genre.isNullOrBlank())v.put("genre",TextRepair.clean(genre))
-        if(v.size()>0) db.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique))
+        val d=db;d.beginTransaction()
+        try{
+            val imported=d.rawQuery("SELECT tags FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{c->if(c.moveToFirst())org.json.JSONObject(c.getString(0))else null}
+            val v=ContentValues()
+            fun add(key:String,value:String?){if(!value.isNullOrBlank()&&imported?.optString(key).isNullOrBlank())v.put(key,if(key=="lyrics")value else TextRepair.clean(value))}
+            add("title",title);add("artist",artist);add("album",album);add("genre",genre);add("lyrics",lyrics)
+            if(duration>0&&(track(t.key)?.recordingDuration?:0L)==0L)v.put("duration",duration)
+            if(v.size()>0)d.update("tracks",v,"account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique))
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
+    }
+    private fun createCatalog(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE catalog_scan(account INTEGER,chat INTEGER,scope INTEGER,checkpoint INTEGER,cursor INTEGER,high INTEGER,PRIMARY KEY(account,chat,scope))")
+        db.execSQL("CREATE TABLE catalog_documents(account INTEGER,chat INTEGER,scope INTEGER,message INTEGER,digest TEXT,PRIMARY KEY(account,chat,scope,message))")
+        db.execSQL("CREATE TABLE catalog_entries(account INTEGER,chat INTEGER,message INTEGER,uniqueId TEXT,catalogMessage INTEGER,digest TEXT,tags TEXT,document TEXT,codec TEXT,sampleRate INTEGER,channels INTEGER,complete INTEGER,hasArtwork INTEGER,PRIMARY KEY(account,chat,message))")
+    }
+    internal data class CatalogScan(val checkpoint:Long=0,val cursor:Long=0,val high:Long=0)
+    internal fun catalogScan(a:Long,s:SourceKey):CatalogScan=db.rawQuery("SELECT checkpoint,cursor,high FROM catalog_scan WHERE account=? AND chat=? AND scope=?",arrayOf("$a","${s.chat}","${s.topic}")).use{c->if(c.moveToFirst())CatalogScan(c.getLong(0),c.getLong(1),c.getLong(2))else CatalogScan()}
+    internal fun catalogResetScan(a:Long){db.delete("catalog_scan","account=?",arrayOf("$a"))}
+    internal fun catalogSeen(a:Long,s:SourceKey,message:Long,digest:String)=db.rawQuery("SELECT 1 FROM catalog_documents WHERE account=? AND chat=? AND scope=? AND message=? AND digest=?",arrayOf("$a","${s.chat}","${s.topic}","$message",digest)).use{it.moveToFirst()}
+    internal fun catalogRevision(t:Track):Long=db.rawQuery("SELECT catalogMessage FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{if(it.moveToFirst())it.getLong(0)else 0L}
+    internal fun catalogUsable(t:Track):Boolean{
+        val art=db.rawQuery("SELECT hasArtwork FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=? AND complete=1",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{c->if(c.moveToFirst())c.getInt(0)!=0 else return false}
+        return !art||ArtCache.hasTrackArtwork(t)
+    }
+    internal fun catalogCount(a:Long)=db.rawQuery("SELECT count(*) FROM catalog_entries WHERE account=?",arrayOf("$a")).use{it.moveToFirst();it.getInt(0)}
+    internal data class CatalogMatch(val track:Track,val entry:CatalogEntry,val complete:Boolean)
+    // All entry metadata, processed document and cursor commit together. External
+    // art/lyric writes precede this idempotent transaction and bind to physical identity.
+    internal fun catalogCommit(a:Long,s:SourceKey,scan:CatalogScan,doc:Long=0,digest:String="",matches:List<CatalogMatch> = emptyList()):Int{
+        val d=db;d.beginTransaction()
+        try{
+            check(a==Telegram.accountId&&hasSource(a,s)&&!Downloads.isClearing)
+            var imported=0
+            for((t,e,complete) in matches){
+                val fresh=track(t.key)?:continue
+                if(fresh.unique!=t.unique||fresh.size!=t.size||fresh.name!=t.name||fresh.topic!=t.topic||!s.includes(fresh)||catalogRevision(t)>=doc)continue
+                val args=arrayOf("$a","${t.chat}","${t.message}",t.unique)
+                val values=ContentValues().apply{
+                    for(k in listOf("title","artist","album","genre"))e.tags[k]?.takeIf{it.isNotBlank()}?.let{put(k,TextRepair.clean(it))}
+                    if(e.durationMs>0)put("duration",e.duration)
+                    put("recordingId",e.recording);put("recordingDuration",e.durationMs);put("catalogBitrate",e.bitrate)
+                }
+                d.update("tracks",values,"account=? AND chat=? AND message=? AND uniqueId=?",args)
+                d.execSQL("INSERT OR REPLACE INTO catalog_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(a,t.chat,t.message,t.unique,doc,e.digest,org.json.JSONObject(e.tags.filterKeys{it!="lyrics"}).toString(),e.document,e.codec,e.rate,e.channels,if(complete&&!e.tags["lyrics"].isNullOrBlank())1 else 0,if(e.artwork.isNotEmpty())1 else 0))
+                putGain(t,e.gain())
+                if(complete)metadataMark(t,"READY")
+                imported++
+            }
+            if(doc>0)d.execSQL("INSERT OR REPLACE INTO catalog_documents VALUES(?,?,?,?,?)",arrayOf(a,s.chat,s.topic,doc,digest))
+            d.execSQL("INSERT OR REPLACE INTO catalog_scan VALUES(?,?,?,?,?,?)",arrayOf(a,s.chat,s.topic,scan.checkpoint,scan.cursor,scan.high))
+            d.setTransactionSuccessful();return imported
+        }finally{d.endTransaction()}
     }
     data class Cached(val id:Int,val unique:String,val touched:Long)
     fun touch(account:Long,file:TdApi.File) { db.execSQL("INSERT OR REPLACE INTO cache VALUES(?,?,?,?)",arrayOf(account,file.id,file.remote.uniqueId,System.currentTimeMillis())) }
@@ -234,10 +308,17 @@ object Library {
     fun prefs() = app.getSharedPreferences("playback",Context.MODE_PRIVATE)
 }
 private fun field(o:Any?,name:String):Any? = runCatching { o?.javaClass?.getField(name)?.get(o) }.getOrNull()
-private fun topicId(m:TdApi.Message):Long {
+internal fun topicId(m:TdApi.Message):Long {
     val topic=field(m,"topicId")
     if(topic!=null) return (field(topic,"forumTopicId") as? Number)?.toLong() ?: (field(topic,"messageThreadId") as? Number)?.toLong() ?: 0
     return (field(m,"forumTopicId") as? Number)?.toLong() ?: (field(m,"messageThreadId") as? Number)?.toLong() ?: 0
+}
+// A few TDLib builds expose a General message with a zero thread ID even
+// while their actual forum listing identifies General as 1 or 1 << 20.
+internal fun indexedTopic(m:TdApi.Message,topics:Map<Long,String>):Long{
+    val actual=topicId(m)
+    if(actual!=0L||topics.isEmpty()||topics.containsKey(0L))return actual
+    return topics.keys.firstOrNull{it==1L||it==(1L shl 20)}?:actual
 }
 private val extensions=setOf("mp3","flac","m4a","aac","ogg","opus","wav","aiff","aif","alac","mp4","amr","mka","ac3","eac3","ape","wv","wma","dsf","dff")
 fun audioFile(m:TdApi.Message):TdApi.File? = when(val c=m.content) {
@@ -248,7 +329,7 @@ fun audioFile(m:TdApi.Message):TdApi.File? = when(val c=m.content) {
 fun trackFrom(account:Long,m:TdApi.Message,source:Source,topics:Map<Long,String>):Track? {
     val f=audioFile(m) ?: return null; val a=(m.content as? TdApi.MessageAudio)?.audio; val d=(m.content as? TdApi.MessageDocument)?.document
     val name=a?.fileName ?: d?.fileName ?: "Audio ${m.id}"
-    val topic=topicId(m); if(!source.key.includes(m.chatId,topic))return null
+    val topic=indexedTopic(m,topics); if(!source.key.includes(m.chatId,topic))return null
     val playlist=topics[topic] ?: if(source.topic!=WHOLE_CHAT||topic==0L)source.name else "${source.name} / Topic $topic"
     return Track(account,m.chatId,m.id,topic,playlist,a?.title?.takeIf{it.isNotBlank()} ?: name.substringBeforeLast('.'),a?.performer.orEmpty(),"",name,a?.duration?:0,a?.mimeType?:d?.mimeType.orEmpty(),f.size,f.id,f.remote.uniqueId)
 }
@@ -317,6 +398,8 @@ object Indexer {
                         }
                     }
                 }
+                checkSession()
+                if(CatalogImporter.enabled(account))CatalogImporter.scan(account,forumTopics){report(it)}
                 checkSession();success=true;report(if(missingTopics==0)"Library synchronized" else "Library synchronized · $missingTopics topics unavailable")
             }catch(e:Exception){report("Index paused: ${e.message}")}
             finally{Diagnostics.indexFinished(success,pages,total,android.os.SystemClock.elapsedRealtime()-started);busy=false;changed();done(success)}
@@ -329,8 +412,8 @@ object LiveIndex {
     fun accept(update:TdApi.Object) {
         // TDLib callbacks must return immediately; serial executor keeps writes ordered with index pages.
         when(update) {
-            is TdApi.UpdateNewMessage -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val m=update.message; val s=Library.sources(a).firstOrNull{it.key.includes(m.chatId,topicId(m))}?:return@runCatching; val topics=Indexer.names[a to s.chat].orEmpty(); trackFrom(a,m,s,topics)?.let{Library.put(it);Indexer.changed()} } } }
-            is TdApi.UpdateMessageContent -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val s=Library.sources(a).firstOrNull{it.chat==update.chatId}?:return@runCatching; val m=Telegram.call(TdApi.GetMessage(update.chatId,update.messageId)) as TdApi.Message; val matching=Library.sources(a).firstOrNull{it.key.includes(m.chatId,topicId(m))}; val t=matching?.let{trackFrom(a,m,it,Indexer.names[a to s.chat].orEmpty())}; if(t!=null)Library.put(t) else Library.remove(a,s.chat,update.messageId);Indexer.changed() } } }
+            is TdApi.UpdateNewMessage -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val m=update.message; val topics=Indexer.names[a to m.chatId].orEmpty(); val s=Library.sources(a).firstOrNull{it.key.includes(m.chatId,indexedTopic(m,topics))}?:return@runCatching; trackFrom(a,m,s,topics)?.let{Library.put(it);Indexer.changed()} } } }
+            is TdApi.UpdateMessageContent -> { val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId) runCatching { val s=Library.sources(a).firstOrNull{it.chat==update.chatId}?:return@runCatching; val m=Telegram.call(TdApi.GetMessage(update.chatId,update.messageId)) as TdApi.Message; val topics=Indexer.names[a to s.chat].orEmpty(); val matching=Library.sources(a).firstOrNull{it.key.includes(m.chatId,indexedTopic(m,topics))}; val t=matching?.let{trackFrom(a,m,it,topics)}; if(t!=null)Library.put(t) else Library.remove(a,s.chat,update.messageId);Indexer.changed() } } }
             is TdApi.UpdateDeleteMessages -> { if(!update.isPermanent)return; val a=Telegram.accountId; if(a==0L)return; Indexer.worker.execute { if(a==Telegram.accountId&&Library.isSelected(a,update.chatId)){update.messageIds.forEach { Library.remove(a,update.chatId,it) };Indexer.changed()} } }
         }
     }
@@ -374,6 +457,7 @@ object ArtCache {
         }?:return@runCatching null
         image(t,key).takeIf{it.isFile}
     }.getOrNull()
+    fun hasTrackArtwork(t:Track)=linked(t,link(t))!=null
     fun find(t:Track)=linked(t,link(t))?:legacy(t).takeIf{it.isFile}?:linked(t,albumLink(t))
     private fun atomic(dest:java.io.File,bytes:ByteArray){
         dest.parentFile?.mkdirs()

@@ -144,7 +144,7 @@ object Downloads {
             metadataWorker.execute{
                 var next=Long.MAX_VALUE
                 try{
-                    if(!isClearing&&t.account==Telegram.accountId&&Library.track(t.key)?.unique==t.unique){
+                    if(!isClearing&&t.account==Telegram.accountId&&Library.track(t.key)?.unique==t.unique&&!Library.catalogUsable(t)){
                         val began=android.os.SystemClock.elapsedRealtime()
                         val result=PrefixTags.scan(File(path),available)
                         when(result.state){
@@ -853,9 +853,11 @@ class PlaybackService:MediaLibraryService(){
         }
     }
     override fun onTaskRemoved(rootIntent:Intent?){
-        if(AudioOptions.continueOnTaskRemoval()){
-            // Retain Media3's standard behavior, including stopping idle playback.
-            super.onTaskRemoved(rootIntent)
+        if(AudioOptions.continueOnTaskRemoval()&&!destroyed&&player.playWhenReady&&player.mediaItemCount>0&&
+            player.playbackState!=Player.STATE_IDLE&&player.playbackState!=Player.STATE_ENDED){
+            // Do not delegate active task removal to Media3's default policy.
+            // Keep the existing foreground notification and session while playing/buffering.
+            Diagnostics.event("Playback: task removed, keeping media session")
             return
         }
         Diagnostics.event("Playback: task removed, closing media session")

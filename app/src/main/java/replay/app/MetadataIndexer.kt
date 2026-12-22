@@ -296,6 +296,7 @@ internal object MetadataExtractor {
     }
     fun complete(t:Track,path:String):Boolean{
         if(t.account!=Telegram.accountId||Library.track(t.key)?.unique!=t.unique||path.isBlank())return false
+        if(Library.catalogUsable(t))return true
         val file=File(path)
         val native=PrefixTags.scan(file,file.length()).takeIf{it.state=="READY"}
         if(native!=null)prefix(t,native,false)

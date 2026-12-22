@@ -5,7 +5,7 @@ package replay.app
 internal class RecordingCatalog(rows:List<Track>, val saver:Boolean){
     private val byKey=rows.associateBy{it.key}
     private val groups=QualityVariants.groups(rows.map{t->
-        QualityVariants.Entry(t.key,"${t.account}/${t.chat}/${t.topic}",t.title,t.artist,t.album,t.name,t.formatLabel,t.duration,t.size)
+        QualityVariants.Entry(t.key,"${t.account}/${t.chat}/${t.topic}",t.title,t.artist,t.album,t.name,t.formatLabel,t.duration,t.size,t.recordingId,t.recordingDuration,t.catalogBitrate)
     })
     private val selected=HashMap<String,String>()
     private val anchors=HashMap<String,String>()
