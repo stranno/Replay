@@ -116,6 +116,8 @@ internal object AudioOptions {
     fun seekForward()=p.getInt("seekForward",30).coerceIn(5,120)
     fun smart()=p.getBoolean("smartShuffle",false)
     fun fade()=p.getBoolean("fadePause",false)
+    // Device-local lifecycle preference; older syncing clients need no new record type.
+    fun continueOnTaskRemoval()=p.getBoolean("continueOnTaskRemoval",false)
 }
 
 @UnstableApi

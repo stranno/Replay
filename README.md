@@ -37,7 +37,12 @@ preferences, configurable backward/forward seek intervals, and optional short fa
 using the phone play/pause button. Smart shuffle biases collection shuffle away from recent
 tracks and adjacent same-artist tracks while preserving the existing collection queue. The current queue
 and position are periodically saved locally (up to 2,000 entries) and can be restored paused;
-standard shuffle order itself is not serialized. Named EQ profile definitions are account-scoped
+standard shuffle order itself is not serialized. **Playback preferences → Continue playback
+when removed from recent apps** is off by default. Swiping Replay away stops the music
+and releases its media session, foreground notification and playback resources; the saved
+queue can still be restored paused. Turning the option on retains Media3's standard task-removal
+behavior. Home and screen lock do not stop playback, and neither mode logs out of Telegram.
+This preference is device-local. Named EQ profile definitions are account-scoped
 and synchronize via the existing personal batches; enablement, selected profile/output, clipping
 protection, balance and compression remain device-local. On first sync, legacy local definitions
 seed missing profiles; conflicting existing remote definitions win the initial migration. Later
@@ -249,16 +254,18 @@ For repeatable cold-start tests, enable DBG, then choose **Clear audio cache + r
 
 ## Known limitations / roadmap
 
-- The initial 0.1.0 build was tested by the project owner. The 0.1.1 update and diagnostics changes require CI and real-device validation.
+- Real-device lifecycle regression checks: while playing, remove Replay from recents with the new option off, including with a connected watch/car. Check audio and active multimedia controls stop, then immediately reopen and restore the saved queue paused. With the option on, removal during playback continues playback; Home/lock work in both modes. Keep the existing login, index, audio cache and history.
 - The initial index scans message headers/history only in selected chats or individual forum topics, including non-audio headers, so it recognizes audio documents as well as native Telegram audio. Filtered searches and FTS/paging optimization are future work. Forum grouping uses the actual message topic field when available; verify on device. Old edits/deletions that TDLib does not deliver as updates are not guaranteed to be reconciled; full audit is future work.
-- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. MusicBrainz, offline pins, persistent active queue restoration, seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
+- The library and player use Compose; authentication and diagnostic/settings/update dialogs retain native Views. Cover art and album metadata appear when already downloaded audio yields embedded tags; missing art uses a graphic placeholder. Album grouping currently uses artist + album; album-artist tags are not yet indexed. Genre tags appear as already downloaded audio yields metadata. MusicBrainz, offline pins, automatic restoration of the saved queue on launch (manual paused restore is already available), seasonal listening recap ("Replay Wrapped"), detailed long-term cache statistics, exact offline autonomy, and Replay Enricher are planned. Android Auto lyrics are not implemented; its standard media interface and driver-distraction rules do not support automatically scrolling lyrics.
 - Cache/prefetch behavior needs real-device stress testing, especially concurrent downloads, sparse TDLib files, reconnection, and the final storage limit. No second Media3 disk cache is used. Download priority and cache target are heuristics rather than guarantees.
 - Standard Media3 format compatibility; no bundled FFmpeg audio extension. No Apple Watch support (would require a separate Apple-platform project). Android Auto integration is experimental, not certified. The service now restores an existing login and browses the local index; initial login and full index sync still use the phone. Large collections are grouped into ranges, browse artwork is omitted, and car-specific queue expansion and voice search require further work. No wearable-specific UI, yet.
 
 
 ### Future engineering notes
 
+- Session and audio feature polish: verify skip-silence boundaries on music, and investigate true overlapping crossfade separately from the short pause fade and standard Media3 gapless playback.
+
 - When playback is more mature, profile redundant GetFile queries on frequent TDLib file updates. Coalesce progress notifications or use observed file state safely, preserve the bounded fallback and compare CPU/battery and starvation metrics on mobile and Wi-Fi.
 - Investigate persistent unverified audio cache rows without removing unverified files by hand. Consider DBG wait offsets, available prefixes and startup bytes, and per-track attribution of seek and startup events.
 - Replay Watch: lightweight Wear OS companion controls for the phone session, optional tile and ongoing activity/icon; locally projected playback position and event-based synchronization. A standalone Telegram client on the watch is deferred.
-- Replay Enricher: optionally store a high-quality MP3 derivative of lossless sources, supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. A separate Rust TDL manager GUI may eventually integrate with Enricher.
+- Replay Enricher integration (companion PC tool under separate development): optionally store an MP3 derivative of lossless sources (Enricher defaults to 128 kbps), supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. Consume versioned Enricher manifests for tags, stable recording IDs, artwork and lyrics when available; retain Replay's own metadata indexer as fallback. Agree the shared manifest contract with Enricher before implementing it.

@@ -137,6 +137,8 @@ internal class AdvancedMenus(
         val ps=check("Skip silence in podcasts",AudioOptions.skipSilence(true))
         val smart=check("Smart shuffle (avoid recent tracks and artists)",AudioOptions.smart())
         val fade=check("Short fade on phone play/pause",AudioOptions.fade())
+        val keepPlaying=check("Continue playback when removed from recent apps",AudioOptions.continueOnTaskRemoval())
+        box.addView(text("When off, swiping Replay away stops playback and closes its media session. Home and screen lock still allow background playback. This setting is local to this device."))
         val back=number("Backward seek (seconds)",AudioOptions.seekBack())
         val forward=number("Forward seek (seconds)",AudioOptions.seekForward())
         val scroll=ScrollView(activity).apply{addView(box)}
@@ -144,6 +146,7 @@ internal class AdvancedMenus(
             p.edit().putInt("musicSpeed",50+music.progress*5).putInt("podcastSpeed",50+podcast.progress*5)
                 .putBoolean("musicSilence",ms.isChecked).putBoolean("podcastSilence",ps.isChecked)
                 .putBoolean("smartShuffle",smart.isChecked).putBoolean("fadePause",fade.isChecked)
+                .putBoolean("continueOnTaskRemoval",keepPlaying.isChecked)
                 .putInt("seekBack",(back.text.toString().toIntOrNull()?:15).coerceIn(5,120))
                 .putInt("seekForward",(forward.text.toString().toIntOrNull()?:30).coerceIn(5,120)).apply();update()
         }.show()

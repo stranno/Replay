@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.9
+- Stop playback and release the media session, foreground notification and speculative audio transfers when Replay is removed from recent apps by default, including if external controllers remain connected. Persist the saved queue, position and listening history using the existing local policy before releasing the player. Preserve Telegram authentication, caches, Home and screen-lock playback.
+- Add a device-local opt-in to retain Media3's normal background playback after task removal under Advanced playback → Playback preferences. Guard teardown against duplicate releases and late planner/player callbacks.
+
 ## 0.5.8
 - Select whole chats or individual forum topics in Sources → Manage sources → Topics. Each scope has an independent history cursor and checkpoint; topic-only sources use TDLib topic history, not whole-chat history.
 - Preserve existing whole-chat selections, indexed tracks and cached metadata on upgrade; narrowing a source preserves selected rows and removes other rows from the library, queues, car browsing and metadata indexing.

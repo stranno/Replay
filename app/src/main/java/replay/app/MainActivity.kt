@@ -68,10 +68,29 @@ class MainActivity:ComponentActivity(){
         status=text("",12f);root.addView(status);body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
         Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener);PersonalStore.observe(personalListener)
-        val f=MediaController.Builder(this,SessionToken(this,ComponentName(this,PlaybackService::class.java))).buildAsync();future=f
-        f.addListener({if(!isDestroyed)runCatching{controller=f.get();controller?.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){refreshNow();if(queueVisible&&events.contains(Player.EVENT_TIMELINE_CHANGED))refreshQueue()}});refreshNow();if(queueVisible)refreshQueue()}},mainExecutor)
+        connectPlayback()
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
         updater.autoCheck()
+    }
+    private fun connectPlayback(retries:Int=3){
+        if(isDestroyed||future!=null||controller!=null)return
+        val f=MediaController.Builder(this,SessionToken(this,ComponentName(this,PlaybackService::class.java))).buildAsync();future=f
+        f.addListener({
+            if(!isDestroyed&&future===f){
+                val p=runCatching{f.get()}.getOrNull()
+                if(p!=null){
+                    controller=p
+                    p.addListener(object:Player.Listener{override fun onEvents(player:Player,events:Player.Events){refreshNow();if(queueVisible&&events.contains(Player.EVENT_TIMELINE_CHANGED))refreshQueue()}})
+                    refreshNow();if(queueVisible)refreshQueue()
+                }else{
+                    future=null
+                    MediaController.releaseFuture(f)
+                    // A previous service may be finishing task-removal teardown.
+                    // Retry briefly, only while the UI is actually in the foreground.
+                    if(retries>0)handler.postDelayed({if(foreground&&!isDestroyed)connectPlayback(retries-1)},350)
+                }
+            }
+        },mainExecutor)
     }
     private fun refreshNow(){
         val p=controller?:return
@@ -455,7 +474,7 @@ class MainActivity:ComponentActivity(){
             .setNeutralButton("Info"){_,_->AlertDialog.Builder(this).setMessage("High quality prefers lossless, then higher estimated bitrate. Data saver prefers a lighter MP3, otherwise the smallest alternative. A song with one file is unchanged. The current playback queue is kept; select a song again to use the new quality.").setPositiveButton("OK",null).show()}.show()
     }
     private fun settings(){val p=Library.prefs();val view=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(8))};val complete=CheckBox(this).apply{text="Wait for full download before playing";isChecked=p.getBoolean("complete",false)};view.addView(complete);val eventDriven=CheckBox(this).apply{text="Event-driven streaming (recommended)";isChecked=p.getBoolean("eventWait",true)};view.addView(eventDriven);view.addView(text("Off: legacy 100 ms polling. On: TDLib file updates, 500 ms fallback. Applies on next source open.",12f));val mins=EditText(this).apply{inputType=2;setText((p.getInt("prefetch",900)/60).toString())};val cache=EditText(this).apply{inputType=2;setText(p.getInt("cacheMiB",512).toString())};view.addView(text("Prefetch minutes (0–60)"));view.addView(mins);view.addView(text("Audio cache target (MiB, 64–8192)"));view.addView(cache);AlertDialog.Builder(this).setTitle("Playback & storage").setView(view).setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->p.edit().putBoolean("complete",complete.isChecked).putBoolean("eventWait",eventDriven.isChecked).putInt("prefetch",(mins.text.toString().toIntOrNull()?:15).coerceIn(0,60)*60).putInt("cacheMiB",(cache.text.toString().toIntOrNull()?:512).coerceIn(64,8192)).apply()}.show()}
-    override fun onResume(){super.onResume();foreground=true;handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
+    override fun onResume(){super.onResume();foreground=true;connectPlayback();handler.removeCallbacks(progressTick);handler.post(progressTick);Telegram.activityResumed();MetadataIndexer.foreground(true);if(lyricsVisible) Lyrics.show(ui.now.id.takeIf{it.isNotBlank()});if(readyAccount!=0L){loadRows();sync();PersonalSync.request()}}
     override fun onPause(){foreground=false;MetadataIndexer.foreground(false);handler.removeCallbacks(progressTick);handler.removeCallbacks(retrySync);Lyrics.show(null);Telegram.activityPaused();PersonalSync.request();super.onPause()}
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
         super.onActivityResult(requestCode,resultCode,data)
@@ -476,5 +495,5 @@ class MainActivity:ComponentActivity(){
             }
         }
     }
-    override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);future?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
+    override fun onDestroy(){updater.close();Telegram.remove(listener);Telegram.removeGap(gapListener);Indexer.remove(indexListener);PersonalStore.remove(personalListener);val previousFuture=future;future=null;previousFuture?.let{MediaController.releaseFuture(it)};worker.shutdownNow();sourceWorker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy()}
 }
