@@ -300,9 +300,15 @@ A SHA-256 digest checks integrity, not authorship. Imported metadata is stored
 in the existing library and artwork/lyric caches: no new database file and
 no changes to listening history, favorites or Telegram credentials. Lyrics
 not present in a catalog remain unknown until the native extractor verifies
-them during ordinary playback or prefetch. Complete core metadata does not
-trigger an extra audio download solely for missing optional lyrics; records
-with missing core tags or incomplete artwork remain eligible for native indexing. Additional
+them during ordinary playback or prefetch. As of 0.6.2, a verified entry with title, artist, duration and complete
+artwork is ready for background indexing even if album, genre or lyrics are
+missing. Missing optional fields are not assertions of absence; normal audio
+reads can still fill them. Entries lacking essential tags, duration or complete
+artwork retain the native fallback. On upgrade, previously imported catalogs
+are reverified once without clearing native caches. Legacy tracks without an
+explicit recording ID can join a uniquely compatible explicit group using
+the same scoped title/artist/album (or filename when album is missing) and
+a maximum two-second duration span. Conflicting explicit IDs remain separate. Additional
 whitelisted tags are retained for future library features. The initial setting
 is **off**, pending real TDL/TDLib end-to-end testing. Clearing metadata also
 resets catalog imports; disable the option before a native-index-only benchmark.

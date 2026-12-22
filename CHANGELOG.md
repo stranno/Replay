@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2
+- Recover legacy quality variants alongside explicit Enricher recording IDs when the scoped text and duration match is unambiguous. Never bridge distinct explicit IDs or exceed the two-second group span.
+- Avoid metadata-only audio transfers for catalog entries with title, artist, duration and complete artwork merely because album or genre is missing. Keep these fields unknown and eligible for normal playback/prefetch extraction; preserve the native fallback for incomplete essential metadata.
+- Reverify existing catalogs once on upgrade without resetting audio caches or native metadata. Permit idempotent application of the same verified entry, retaining newer projections and rejecting conflicting same-revision digests. Add host regression tests.
+
 ## 0.6.1
 - Accept the exact TDL-sanitized `_json.gz` catalog filename as well as the protocol's `.json.gz` filename; preserve all scope, sender, size, digest and live file checks.
 - Revisit catalog checkpoints once on upgrade from 0.6.0; add Verify catalogs to retry old documents without clearing audio or metadata or forcing a full audio history verification.

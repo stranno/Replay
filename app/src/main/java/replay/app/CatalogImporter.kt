@@ -36,10 +36,10 @@ internal object CatalogImporter {
     }
     private fun prepareVerify(a:Long):Unit=synchronized(verifyLock){
         val p=prefs(a)
-        if(p.getInt("wireRevision",0)<1||p.getBoolean("verifyPending",false)){
+        if(p.getInt("wireRevision",0)<2||p.getBoolean("verifyPending",false)){
             checkSafe(a)
             Library.catalogVerify(a)
-            p.edit().putInt("wireRevision",1).remove("verifyPending").apply()
+            p.edit().putInt("wireRevision",2).remove("verifyPending").apply()
             received=0;imported=0;rejected=0;skipped=0;downloadRequests=0;gzipBytes=0
             historyCalls=0;liveChecks=0;lastScanMs=0;totalScanMs=0;reasons.clear()
         }
@@ -154,7 +154,7 @@ internal object CatalogImporter {
             if(t.unique.isBlank()){reject("entry missing identity");continue}
             if(t.size!=e.bytes){reject("entry indexed size");continue}
             if(t.name!=TextRepair.clean(e.file)){reject("entry indexed filename");continue}
-            if(Library.catalogRevision(t)>=m.id){skipped++;continue}
+            if(!Library.catalogMayApply(t,m.id,e.digest)){skipped++;continue}
             // GetMessage resolves a real live indexed audio message; no synthetic TDLib file ID.
             liveChecks++
             val live=try{Telegram.call(TdApi.GetMessage(s.chat,e.message)){!safe(a)} as TdApi.Message}catch(ex:TdException){
@@ -186,7 +186,7 @@ internal object CatalogImporter {
                 if(!artworkOk)reject("entry artwork decode/cache")
             }
             e.tags["lyrics"]?.takeIf{it.isNotBlank()}?.let{Lyrics.acceptEmbedded(t,EmbeddedLyrics.Result("PRESENT",it),"catalog")}
-            matches.add(Library.CatalogMatch(t,e,e.complete&&artworkOk))
+            matches.add(Library.CatalogMatch(t,e,artworkOk))
         }
         checkSafe(a)
         return Result(h.digest,matches,f.id)

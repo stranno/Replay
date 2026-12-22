@@ -277,13 +277,13 @@ object Library {
         }finally{d.endTransaction()}
     }
     internal fun catalogSeen(a:Long,s:SourceKey,message:Long,digest:String)=db.rawQuery("SELECT 1 FROM catalog_documents WHERE account=? AND chat=? AND scope=? AND message=? AND digest=?",arrayOf("$a","${s.chat}","${s.topic}","$message",digest)).use{it.moveToFirst()}
-    internal fun catalogRevision(t:Track):Long=db.rawQuery("SELECT catalogMessage FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{if(it.moveToFirst())it.getLong(0)else 0L}
+    internal fun catalogMayApply(t:Track,doc:Long,digest:String):Boolean=db.rawQuery("SELECT catalogMessage,digest FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{!it.moveToFirst()||it.getLong(0)<doc||(it.getLong(0)==doc&&it.getString(1)==digest)}
     internal fun catalogUsable(t:Track):Boolean{
         val art=db.rawQuery("SELECT hasArtwork FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=? AND complete=1",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{c->if(c.moveToFirst())c.getInt(0)!=0 else return false}
         return !art||ArtCache.hasTrackArtwork(t)
     }
     internal fun catalogCount(a:Long)=db.rawQuery("SELECT count(*) FROM catalog_entries WHERE account=?",arrayOf("$a")).use{it.moveToFirst();it.getInt(0)}
-    internal data class CatalogMatch(val track:Track,val entry:CatalogEntry,val complete:Boolean)
+    internal data class CatalogMatch(val track:Track,val entry:CatalogEntry,val artworkOk:Boolean)
     // All entry metadata, processed document and cursor commit together. External
     // art/lyric writes precede this idempotent transaction and bind to physical identity.
     internal fun catalogCommit(a:Long,s:SourceKey,scan:CatalogScan,doc:Long=0,digest:String="",matches:List<CatalogMatch> = emptyList()):Int{
@@ -291,9 +291,9 @@ object Library {
         try{
             check(a==Telegram.accountId&&hasSource(a,s)&&!Downloads.isClearing)
             var imported=0
-            for((t,e,complete) in matches){
+            for((t,e,artworkOk) in matches){
                 val fresh=track(t.key)?:continue
-                if(fresh.unique!=t.unique||fresh.size!=t.size||fresh.name!=t.name||fresh.topic!=t.topic||!s.includes(fresh)||catalogRevision(t)>=doc)continue
+                if(fresh.unique!=t.unique||fresh.size!=t.size||fresh.name!=t.name||fresh.topic!=t.topic||!s.includes(fresh)||!catalogMayApply(t,doc,e.digest))continue
                 val args=arrayOf("$a","${t.chat}","${t.message}",t.unique)
                 val values=ContentValues().apply{
                     for(k in listOf("title","artist","album","genre"))e.tags[k]?.takeIf{it.isNotBlank()}?.let{put(k,TextRepair.clean(it))}
@@ -301,9 +301,10 @@ object Library {
                     put("recordingId",e.recording);put("recordingDuration",e.durationMs);put("catalogBitrate",e.bitrate)
                 }
                 d.update("tracks",values,"account=? AND chat=? AND message=? AND uniqueId=?",args)
+                val complete=e.complete&&artworkOk
                 d.execSQL("INSERT OR REPLACE INTO catalog_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(a,t.chat,t.message,t.unique,doc,e.digest,org.json.JSONObject(e.tags.filterKeys{it!="lyrics"}).toString(),e.document,e.codec,e.rate,e.channels,if(complete&&!e.tags["lyrics"].isNullOrBlank())1 else 0,if(e.artwork.isNotEmpty())1 else 0))
                 putGain(t,e.gain())
-                if(complete)metadataMark(t,"READY")
+                if(e.backgroundReady&&artworkOk)metadataMark(t,"READY")
                 imported++
             }
             if(doc>0)d.execSQL("INSERT OR REPLACE INTO catalog_documents VALUES(?,?,?,?,?)",arrayOf(a,s.chat,s.topic,doc,digest))

@@ -39,7 +39,7 @@ public class CatalogProtocolTest {
             check(CatalogWire.chatId(h.chat)==-1001234567890L,"MTProto channel mapping");
             check(a.recording.equals(b.recording)&&a.durationMs==180000&&b.bitrate==128000,"Producer fixture");
             check(a.gain().track==-5.0&&a.gain().trackPeak==0.92,"Finite ReplayGain imported");
-            check(a.complete&&!a.tags.containsKey("lyrics"),"Core metadata ready; missing embedded lyrics remain unknown");
+            check(a.complete&&a.backgroundReady&&!a.tags.containsKey("lyrics"),"Core metadata ready; missing embedded lyrics remain unknown");
             var explicitA=variant(a,"1/chat/42",a.recording,"FLAC",180000);
             var explicitB=variant(b,"1/chat/42",b.recording,"MP3",180100);
             var pair=QualityVariants.groups(Arrays.asList(explicitA,explicitB)).get(0);
@@ -49,7 +49,17 @@ public class CatalogProtocolTest {
             var duration=variant(b,"1/chat/42",a.recording,"MP3",183000);
             var heuristic=variant(b,"1/chat/42","","MP3",180100);
             var groups=QualityVariants.groups(Arrays.asList(explicitA,explicitB,another,otherTopic,duration,heuristic));
-            check(groups.size()==5,"Do not merge incompatible duration/scope/explicit IDs or untagged files");
+            check(groups.size()==5,"Do not merge incompatible duration/scope/explicit IDs or ambiguous legacy files");
+            check(QualityVariants.groups(Arrays.asList(explicitA,heuristic)).size()==1,"Unambiguous legacy derivative");
+            check(QualityVariants.groups(Arrays.asList(explicitA,another,heuristic)).size()==3,"Ambiguous legacy derivative may not bridge IDs");
+            check(QualityVariants.groups(Arrays.asList(otherTopic,heuristic)).size()==2,"Legacy derivative stays in scope");
+            check(QualityVariants.groups(Arrays.asList(duration,heuristic)).size()==2,"Legacy derivative duration mismatch");
+            var withoutOptional=parse(sample.replace("Example album","").replace("Rock","")).entries.get(0);
+            check(withoutOptional.backgroundReady&&!withoutOptional.complete,"Missing optional tags need no background audio but remain unknown");
+            check(!parse(sample.replace("Example artist","")).entries.get(0).backgroundReady,"Missing artist needs native fallback");
+            check(!parse(sample.replace("Example song\"","\"")).entries.get(0).backgroundReady,"Missing title needs native fallback");
+            check(!parse(sample.replace("\"duration_ms\": 180000","\"duration_ms\": 0")).entries.get(0).backgroundReady,"Missing duration needs native fallback");
+            check(!parse(sample.replace("\"embedded_art_complete\": true","\"embedded_art_complete\": false")).entries.get(0).backgroundReady,"Incomplete artwork needs native fallback");
             check(CatalogWire.rawTopic(42,false)==42&&CatalogWire.rawTopic(42L<<20,true)==42&&CatalogWire.rawTopic(1,true)==1&&CatalogWire.rawTopic(1L<<20,true)==1,"Legacy and General topics");
             check(CatalogWire.rawTopic(42,true)==-1&&!CatalogWire.serverMessage(123),"Reject raw legacy IDs");
             rejects(()->CatalogWire.chatId(Long.MAX_VALUE),"overflow channel");

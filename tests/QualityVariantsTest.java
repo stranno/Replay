@@ -38,6 +38,14 @@ public final class QualityVariantsTest {
         var blank3=t("c","s","Song","Artist","","Different.mp3","MP3",101,1000000);
         var blank4=t("d","s","Song","Artist","","Song.mp3","MP3",104,1000000);
         check(QualityVariants.groups(Arrays.asList(blank1,blank2,blank3,blank4)).size()==3,"Missing album and duration chain");
+        var explicit=new QualityVariants.Entry("e","s","Song","Artist","Album","Song.flac","FLAC",100,5000000,"recording-a",100000,0);
+        var taggedAlias=new QualityVariants.Entry("ea","s","Alternate title","Artist","Album","Song.flac","FLAC",100,5000000,"recording-a",100000,0);
+        var lower=t("old1","s","Song","Artist","Album","Song.mp3","MP3",98,1000000);
+        var upper=t("old2","s","Alternate title","Artist","Album","Song.mp3","MP3",102,1000000);
+        check(QualityVariants.groups(Arrays.asList(explicit,taggedAlias,lower,upper)).size()==3,"Do not attach conflicting legacy groups at both ends of a duration span");
+        check(QualityVariants.groups(Arrays.asList(upper,lower,taggedAlias,explicit)).size()==3,"Same result regardless of order");
+        check(QualityVariants.groups(Arrays.asList(explicit,taggedAlias,lower)).size()==1,"Multiple textual identities under a single explicit ID");
+        check(QualityVariants.groups(Arrays.asList(explicit,blank2)).size()==2,"Missing album must not weaken textual match");
         System.out.println("QualityVariants tests passed");
     }
 }
