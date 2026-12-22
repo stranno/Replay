@@ -384,15 +384,25 @@ class MainActivity:ComponentActivity(){
         box.addView(other)
         box.addView(text(CatalogImporter.debug(),14f))
         val dialog=AlertDialog.Builder(this).setTitle("Enricher catalog").setView(ScrollView(this).apply{addView(box)})
-            .setPositiveButton("Save and sync",null).setNegativeButton("Cancel",null).create()
-        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            .setPositiveButton("Save and sync",null).setNegativeButton("Cancel",null)
+            .setNeutralButton("Verify catalogs",null).create()
+        fun save(verify:Boolean){
             val ids=other.text.toString().split(',',' ','\n',';').filter{it.isNotBlank()}
-            if(ids.any{it.toLongOrNull()?.let{v->v<=0L&&v>=-1000000000000L}!=false}||ids.size>64){other.error="Use Telegram numeric user IDs or TDLib channel IDs";return@setOnClickListener}
+            if(ids.any{it.toLongOrNull()?.let{v->v<=0L&&v>=-1000000000000L}!=false}||ids.size>64){other.error="Use Telegram numeric user IDs or TDLib channel IDs";return}
             val selected=(ids.map{it.toLong().toString()}+checks.filter{it.first.isChecked}.map{it.second}).toSet()
-            if(account!=Telegram.accountId){dialog.dismiss();return@setOnClickListener}
+            if(account!=Telegram.accountId){dialog.dismiss();return}
+            if(verify&&!enabled.isChecked){enabled.error="Enable catalog imports first";return}
             CatalogImporter.configure(account,enabled.isChecked,selected)
+            if(verify)CatalogImporter.requestVerify(account)
             dialog.dismiss();sync()
-        }}
+            // Resume cold-test metadata after catalog sync has acquired the
+            // indexer gate; do not retry already deferred native metadata.
+            MetadataIndexer.resume()
+        }
+        dialog.setOnShowListener{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{save(false)}
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{save(true)}
+        }
         dialog.show()
     }
     private fun metadataNetwork(){

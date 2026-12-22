@@ -56,6 +56,11 @@ public class CatalogProtocolTest {
             rejects(()->CatalogWire.messageId(Long.MAX_VALUE),"overflow message");
             rejects(()->CatalogWire.header("ReplayCatalogV1 1234567890 42 "+h.digest+" 129 20",h.filename()),"oversized count");
             rejects(()->CatalogWire.header("ReplayCatalogV1 1234567890 42 "+h.digest+" 2 20","wrong.gz"),"wrong filename");
+            String caption="ReplayCatalogV1 1234567890 42 "+h.digest+" 2 20";
+            check(CatalogWire.header(caption,h.filename().replace(".json.gz","_json.gz")).digest.equals(h.digest),"TDL inner extension normalization");
+            rejects(()->CatalogWire.header(caption,h.filename().replace(".json.gz","__json.gz")),"unexpected normalized extension");
+            rejects(()->CatalogWire.header(caption,h.filename().replace(h.digest.substring(0,24),"f".repeat(24)).replace(".json.gz","_json.gz")),"wrong normalized digest");
+            rejects(()->CatalogWire.header(caption,h.filename().replace("_42_","_43_").replace(".json.gz","_json.gz")),"wrong normalized topic");
             rejects(()->CatalogDocument.parse(utf8(sample),header(sample,43,2)),"scope mismatch");
             rejects(()->CatalogDocument.parse(utf8(sample.replace("24000000","24000001")),h),"wrong digest");
             rejects(()->parse(sample.replace("\"message\": 101","\"message\": 100")),"duplicate entry");

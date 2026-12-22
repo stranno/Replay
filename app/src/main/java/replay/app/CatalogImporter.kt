@@ -15,6 +15,36 @@ internal object CatalogImporter {
     @Volatile private var rejected=0
     @Volatile private var skipped=0
     @Volatile private var stored=0
+    @Volatile private var downloadRequests=0
+    @Volatile private var gzipBytes=0L
+    @Volatile private var historyCalls=0
+    @Volatile private var liveChecks=0
+    @Volatile private var lastScanMs=0L
+    @Volatile private var totalScanMs=0L
+    private val reasons=java.util.concurrent.ConcurrentHashMap<String,Int>()
+    private val verifyLock=Any()
+    private fun reject(reason:String){
+        rejected++
+        val count=reasons.merge(reason,1){a,b->a+b}?:1
+        // Keep individual diagnostic events bounded even for large catalogs.
+        if(count<=2)Diagnostics.event("Catalog rejected: $reason")
+    }
+    fun requestVerify(a:Long){
+        if(a!=0L&&a==Telegram.accountId)synchronized(verifyLock){
+            prefs(a).edit().putBoolean("verifyPending",true).apply()
+        }
+    }
+    private fun prepareVerify(a:Long):Unit=synchronized(verifyLock){
+        val p=prefs(a)
+        if(p.getInt("wireRevision",0)<1||p.getBoolean("verifyPending",false)){
+            checkSafe(a)
+            Library.catalogVerify(a)
+            p.edit().putInt("wireRevision",1).remove("verifyPending").apply()
+            received=0;imported=0;rejected=0;skipped=0;downloadRequests=0;gzipBytes=0
+            historyCalls=0;liveChecks=0;lastScanMs=0;totalScanMs=0;reasons.clear()
+        }
+        Unit
+    }
     private fun prefs(a:Long)=Library.app.getSharedPreferences("catalog-$a",android.content.Context.MODE_PRIVATE)
     fun enabled(a:Long=Telegram.accountId)=a!=0L&&prefs(a).getBoolean("enabled",false)
     fun trusted(a:Long)=prefs(a).getStringSet("senders",emptySet()).orEmpty().toSet()
@@ -28,7 +58,11 @@ internal object CatalogImporter {
     fun foreground(on:Boolean){foreground=on}
     fun debug():String{
         val a=Telegram.accountId
-        return if(!enabled(a))"Catalog: disabled" else "Catalog: $status | documents $received | imported $imported | indexed $stored | rejected $rejected | skipped $skipped"
+        if(!enabled(a))return "Catalog: disabled"
+        val summary=reasons.entries.sortedBy{it.key}.joinToString(" / "){"${it.key}: ${it.value}"}
+        return "Catalog: $status | documents $received | imported $imported | indexed $stored | rejected $rejected | skipped $skipped"+
+            "\nCatalog transfers: $downloadRequests download requests | $gzipBytes gzip bytes read | $historyCalls history calls | $liveChecks live audio checks | scan $lastScanMs ms last / $totalScanMs ms total"+
+            if(summary.isBlank())"" else "\nCatalog rejects: $summary"
     }
     private fun safe(a:Long)=foreground&&a==Telegram.accountId&&enabled(a)&&Telegram.isConnected()&&!Downloads.isClearing&&PlaybackService.accountSyncIdle()&&
         (Telegram.isWifi()||(Telegram.isMobile()&&MetadataIndexer.mobileAllowed()))
@@ -66,15 +100,26 @@ internal object CatalogImporter {
         val caption=content.caption.text
         if(!caption.startsWith("ReplayCatalogV1 "))return Result()
         val doc=content.document
-        val h=runCatching{CatalogWire.header(caption,doc.fileName)}.getOrNull()
-        if(h==null||!CatalogWire.serverMessage(m.id)||m.chatId!=s.chat||
-            !s.includes(m.chatId,indexedTopic(m,localTopics))||CatalogWire.chatId(h.chat)!=m.chatId||
-            rawTopic(m,topics,forum)!=h.topic||doc.document.size !in 1L..CatalogWire.MAX_COMPRESSED.toLong()){
-            rejected++;return Result()
+        val h=try{CatalogWire.header(caption,doc.fileName)}catch(e:Exception){
+            reject(when(e.message){
+                "Wrong filename"->"document filename"
+                "Invalid caption"->"document caption"
+                else->"document header/count"
+            });return Result()
         }
-        if(!accepted(a,m)){rejected++;status="Untrusted sender (configure trusted IDs)";return Result()}
+        val invalid=when{
+            !CatalogWire.serverMessage(m.id)->"document message ID"
+            m.chatId!=s.chat||CatalogWire.chatId(h.chat)!=m.chatId->"document chat"
+            !s.includes(m.chatId,indexedTopic(m,localTopics))->"document selected scope"
+            rawTopic(m,topics,forum)!=h.topic->"document topic"
+            doc.document.size !in 1L..CatalogWire.MAX_COMPRESSED.toLong()->"document size"
+            else->null
+        }
+        if(invalid!=null){reject(invalid);return Result()}
+        if(!accepted(a,m)){reject("untrusted sender");return Result()}
         if(Library.catalogSeen(a,s,m.id,h.digest)){skipped++;return Result()}
         checkSafe(a)
+        downloadRequests++
         val f=try{
             Telegram.call(TdApi.DownloadFile(doc.document.id,2,0,0,true)){!safe(a)||!Library.hasSource(a,s)} as TdApi.File
         }catch(e:Exception){
@@ -85,28 +130,50 @@ internal object CatalogImporter {
         check(f.local.isDownloadingCompleted&&f.remote.uniqueId==doc.document.remote.uniqueId){"Incomplete catalog download"}
         val path=File(f.local.path)
         check(path.isFile&&path.length()==doc.document.size){"Catalog download size mismatch"}
-        val parsed=try{CatalogDocument.read(path,h)}catch(_:Exception){rejected++;return Result(h.digest,fileId=f.id)}
+        gzipBytes+=path.length()
+        val parsed=try{CatalogDocument.read(path,h)}catch(e:Exception){
+            reject(when(e.message){
+                "Catalog digest mismatch"->"document SHA-256"
+                "Catalog too large"->"document decompressed size"
+                "Invalid catalog JSON"->"document JSON syntax"
+                "Invalid Replay catalog"->"document schema/fields/artwork"
+                else->"document gzip/encoding"
+            })
+            // Invalid content must never enter the successful-document cache.
+            return Result(fileId=f.id)
+        }
         received++
         val matches=ArrayList<Library.CatalogMatch>()
         val validatedArt=hashMapOf<String,Boolean>()
         for(e in parsed.entries){
             checkSafe(a)
-            if(e.message>=m.id){rejected++;continue}
+            if(e.message>=m.id){reject("entry message order");continue}
             val t=Library.track("$a/${s.chat}/${e.message}")
-            if(t==null||!s.includes(t)||t.unique.isBlank()||t.size!=e.bytes||t.name!=TextRepair.clean(e.file)){rejected++;continue}
+            if(t==null){reject("entry not indexed");continue}
+            if(!s.includes(t)){reject("entry selected scope");continue}
+            if(t.unique.isBlank()){reject("entry missing identity");continue}
+            if(t.size!=e.bytes){reject("entry indexed size");continue}
+            if(t.name!=TextRepair.clean(e.file)){reject("entry indexed filename");continue}
             if(Library.catalogRevision(t)>=m.id){skipped++;continue}
             // GetMessage resolves a real live indexed audio message; no synthetic TDLib file ID.
+            liveChecks++
             val live=try{Telegram.call(TdApi.GetMessage(s.chat,e.message)){!safe(a)} as TdApi.Message}catch(ex:TdException){
-                if(ex.code==404||ex.code==400){rejected++;continue};throw ex
+                if(ex.code==404||ex.code==400){reject("entry live message unavailable");continue};throw ex
             }
             val audio=audioFile(live)
             val actualName=when(val c=live.content){is TdApi.MessageAudio->c.audio.fileName;is TdApi.MessageDocument->c.document.fileName;else->""}
             // TDLib does not expose MTProto document.id as a separate field. Never
             // decode its opaque remote ID; compare the live unique identity instead.
-            if(live.chatId!=s.chat||live.id!=e.message||rawTopic(live,topics,forum)!=h.topic||
-                indexedTopic(live,localTopics)!=t.topic||actualName!=e.file||audio==null||audio.size!=e.bytes||audio.remote.uniqueId!=t.unique){
-                rejected++;continue
+            val liveInvalid=when{
+                live.chatId!=s.chat||live.id!=e.message->"entry live message identity"
+                rawTopic(live,topics,forum)!=h.topic||indexedTopic(live,localTopics)!=t.topic->"entry live topic"
+                actualName!=e.file->"entry live filename"
+                audio==null->"entry live audio missing"
+                audio.size!=e.bytes->"entry live size"
+                audio.remote.uniqueId!=t.unique->"entry live file identity"
+                else->null
             }
+            if(liveInvalid!=null){reject(liveInvalid);continue}
             var artworkOk=true
             if(e.artwork.isNotEmpty()){
                 val image=parsed.images.getValue(e.artwork)
@@ -116,7 +183,7 @@ internal object CatalogImporter {
                     bounds.outMimeType=="image/jpeg"&&bounds.outWidth in 1..600&&bounds.outHeight in 1..600
                 }
                 artworkOk=valid&&runCatching{ArtCache.store(t,image);ArtCache.hasTrackArtwork(t)}.getOrDefault(false)
-                if(!artworkOk)rejected++
+                if(!artworkOk)reject("entry artwork decode/cache")
             }
             e.tags["lyrics"]?.takeIf{it.isNotBlank()}?.let{Lyrics.acceptEmbedded(t,EmbeddedLyrics.Result("PRESENT",it),"catalog")}
             matches.add(Library.CatalogMatch(t,e,e.complete&&artworkOk))
@@ -128,6 +195,13 @@ internal object CatalogImporter {
         if(!safe(a)){status="Waiting for idle playback / allowed network";return}
         status="Scanning selected sources"
         try{MetadataIndexer.waitForIdle()}catch(_:Exception){status="Waiting for metadata readers";return}
+        val started=android.os.SystemClock.elapsedRealtime()
+        try{
+            prepareVerify(a)
+        }catch(_:Exception){
+            status="Verification deferred"
+            return
+        }
         stored=Library.catalogCount(a)
         for(source in Library.sources(a)){
             if(!safe(a))break
@@ -139,18 +213,22 @@ internal object CatalogImporter {
                 if(isForum&&available.isEmpty()){status="Forum topics unavailable";continue}
                 val scope=if(key.topic==WHOLE_CHAT)null else available.firstOrNull{it.id==key.topic}
                 if(key.topic!=WHOLE_CHAT&&scope==null)continue
+                fun history(cursor:Long):Array<TdApi.Message>{
+                    historyCalls++
+                    return Telegram.history(key.chat,scope,cursor)
+                }
                 val initial=Library.catalogScan(a,key)
                 repeat(if(initial.cursor!=0L)2 else 1){
                     var scan=Library.catalogScan(a,key)
                     while(Library.hasSource(a,key)){
                         checkSafe(a)
                         val cursor=scan.cursor
-                        var raw=Telegram.history(key.chat,scope,cursor)
+                        var raw=history(cursor)
                         var page=raw.filter{cursor==0L||it.id<cursor}.sortedByDescending{it.id}
                         if(page.isEmpty()){
-                            repeat(2){if(page.isEmpty()){checkSafe(a);Thread.sleep(150);raw=Telegram.history(key.chat,scope,cursor);page=raw.filter{cursor==0L||it.id<cursor}.sortedByDescending{it.id}}}
+                            repeat(2){if(page.isEmpty()){checkSafe(a);Thread.sleep(150);raw=history(cursor);page=raw.filter{cursor==0L||it.id<cursor}.sortedByDescending{it.id}}}
                             if(page.isEmpty()&&cursor>0&&raw.isNotEmpty()){
-                                raw=Telegram.history(key.chat,scope,cursor-1)
+                                raw=history(cursor-1)
                                 page=raw.filter{it.id<cursor}.sortedByDescending{it.id}
                                 if(page.isEmpty()&&raw.isNotEmpty())throw IOException("Catalog history cursor stalled")
                             }
@@ -179,14 +257,16 @@ internal object CatalogImporter {
                         if(done)break
                     }
                 }
-            }catch(_:Exception){
+            }catch(e:Exception){
                 status=if(safe(a))"Deferred source; retry on next sync" else "Waiting for idle playback / allowed network"
-                Diagnostics.event("Catalog: source deferred")
+                Diagnostics.event("Catalog: source deferred (${e.javaClass.simpleName})")
                 continue
             }
         }
         if(a==Telegram.accountId)stored=Library.catalogCount(a)
         if(status=="Scanning selected sources")status="Idle"
-        Diagnostics.event("Catalog: $received documents / $imported records / $rejected rejected")
+        lastScanMs=android.os.SystemClock.elapsedRealtime()-started
+        totalScanMs+=lastScanMs
+        Diagnostics.event("Catalog: $received documents / $imported records / $rejected rejected; scan $lastScanMs ms")
     }
 }

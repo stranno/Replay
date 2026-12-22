@@ -85,4 +85,34 @@ class CatalogProtocolTest(unittest.TestCase):
         self.assertIn("if(CatalogImporter.enabled(account))CatalogImporter.scan",LIB)
         self.assertIn("catalogUsable(t)",(APP/"MetadataIndexer.kt").read_text())
 
+    def test_verify_catalogs_preserves_cached_metadata_and_other_accounts(self):
+        db=sqlite3.connect(":memory:")
+        for sql in re.findall(r'db\.execSQL\("(CREATE [^"]+)"\)',LIB):db.execute(sql)
+        for account in (1,2):
+            db.execute("INSERT INTO catalog_scan VALUES(?,?,?,?,?,?)",(account,2,4,0,110,110))
+            db.execute("INSERT INTO catalog_documents VALUES(?,?,?,?,?)",(account,2,4,110,"digest"))
+            db.execute("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",(account,2,3,"unique",110,"digest","{}", "100","flac",44100,2,1,1))
+            db.execute("INSERT INTO tracks(account,chat,message,uniqueId,title,recordingId) VALUES(?,2,3,'unique','Song','explicit')",(account,))
+        verify=LIB.split("internal fun catalogVerify(a:Long)",1)[1].split("internal fun catalogSeen",1)[0]
+        self.assertIn("catalogResetScan(a)",verify)
+        self.assertIn('d.delete("catalog_documents","account=?",arrayOf("$a"))',verify)
+        db.execute("DELETE FROM catalog_scan WHERE account=?",(1,))
+        db.execute("DELETE FROM catalog_documents WHERE account=?",(1,))
+        for table in ("catalog_scan","catalog_documents"):
+            self.assertEqual(db.execute("SELECT account FROM "+table).fetchall(),[(2,)])
+        self.assertEqual(db.execute("SELECT count(*) FROM catalog_entries").fetchone()[0],2)
+        self.assertEqual(db.execute("SELECT title,recordingId FROM tracks WHERE account=1").fetchone(),("Song","explicit"))
+
+    def test_verification_and_diagnostics_wiring(self):
+        ui=(APP/"MainActivity.kt").read_text()
+        settings=ui.split("private fun catalogSettings()",1)[1].split("private fun metadataNetwork()",1)[0]
+        self.assertIn('setNeutralButton("Verify catalogs",null)',settings)
+        self.assertIn("if(verify)CatalogImporter.requestVerify(account)",settings)
+        self.assertLess(settings.index("dialog.dismiss();sync()"),settings.index("MetadataIndexer.resume()"))
+        self.assertIn('p.getInt("wireRevision",0)<1',IMPORT)
+        self.assertIn("Library.catalogVerify(a)",IMPORT)
+        self.assertIn("return Result(fileId=f.id)",IMPORT)
+        self.assertIn("Catalog rejects:",IMPORT)
+        self.assertIn("gzip bytes read",IMPORT)
+
 if __name__=="__main__":unittest.main()

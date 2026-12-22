@@ -278,6 +278,18 @@ catalog document in the same source/topic as its music.
    again. Try a topic without catalogs to confirm autonomous indexing still works.
    If a scan is deferred by playback, connectivity or the allowed network, use
    Sync now again once idle, or reopen the library.
+5. To retry old catalog documents, use **Enricher catalog → Verify catalogs**.
+   This resets only catalog scan checkpoints and document verification markers;
+   existing metadata, audio cache, favorites and history are retained. The next
+   ordinary sync after upgrading from 0.6.0 does this once automatically.
+   Save and sync also resumes native metadata after a cold-cache test.
+
+Replay accepts the exact digest-derived `.json.gz` filename or TDL's
+`_json.gz` spelling, with no change to the required caption or full payload
+SHA-256. DBG lists rejection categories, catalog download requests, gzip bytes
+read (not actual network traffic), history requests, live audio checks, and
+last/total catalog scan time. Transfer counters are cumulative since process
+start or the last explicit/upgrade verification.
 
 Catalogs are advisory; access to audio is still checked through Telegram.
 Import requires a trusted actual sender, matching chat/topic, exact filename,

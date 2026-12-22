@@ -28,7 +28,10 @@ public final class CatalogWire {
         if(count<1||count>128||topic>Integer.MAX_VALUE)throw new IllegalArgumentException("Invalid scope/count");
         chatId(chat);
         Header h=new Header(chat,topic,count,m.group(3));
-        if(!h.filename().equals(filename))throw new IllegalArgumentException("Wrong filename");
+        // TDL can sanitize the inner extension during upload. Accept only the
+        // two exact spellings of the same scoped, digest-derived filename.
+        if(!h.filename().equals(filename)&&!h.filename().replace(".json.gz","_json.gz").equals(filename))
+            throw new IllegalArgumentException("Wrong filename");
         return h;
     }
     public static long chatId(long id){

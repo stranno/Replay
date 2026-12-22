@@ -265,6 +265,17 @@ object Library {
     internal data class CatalogScan(val checkpoint:Long=0,val cursor:Long=0,val high:Long=0)
     internal fun catalogScan(a:Long,s:SourceKey):CatalogScan=db.rawQuery("SELECT checkpoint,cursor,high FROM catalog_scan WHERE account=? AND chat=? AND scope=?",arrayOf("$a","${s.chat}","${s.topic}")).use{c->if(c.moveToFirst())CatalogScan(c.getLong(0),c.getLong(1),c.getLong(2))else CatalogScan()}
     internal fun catalogResetScan(a:Long){db.delete("catalog_scan","account=?",arrayOf("$a"))}
+    // Revisit old headers, including rejected documents previously checkpointed
+    // by 0.6.0. Keep all projections and native metadata/audio caches intact.
+    internal fun catalogVerify(a:Long){
+        val d=db;d.beginTransaction()
+        try{
+            check(a!=0L&&a==Telegram.accountId&&!Downloads.isClearing)
+            catalogResetScan(a)
+            d.delete("catalog_documents","account=?",arrayOf("$a"))
+            d.setTransactionSuccessful()
+        }finally{d.endTransaction()}
+    }
     internal fun catalogSeen(a:Long,s:SourceKey,message:Long,digest:String)=db.rawQuery("SELECT 1 FROM catalog_documents WHERE account=? AND chat=? AND scope=? AND message=? AND digest=?",arrayOf("$a","${s.chat}","${s.topic}","$message",digest)).use{it.moveToFirst()}
     internal fun catalogRevision(t:Track):Long=db.rawQuery("SELECT catalogMessage FROM catalog_entries WHERE account=? AND chat=? AND message=? AND uniqueId=?",arrayOf("${t.account}","${t.chat}","${t.message}",t.unique)).use{if(it.moveToFirst())it.getLong(0)else 0L}
     internal fun catalogUsable(t:Track):Boolean{

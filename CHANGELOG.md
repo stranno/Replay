@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+- Accept the exact TDL-sanitized `_json.gz` catalog filename as well as the protocol's `.json.gz` filename; preserve all scope, sender, size, digest and live file checks.
+- Revisit catalog checkpoints once on upgrade from 0.6.0; add Verify catalogs to retry old documents without clearing audio or metadata or forcing a full audio history verification.
+- Resume metadata after catalog settings sync (including after a cold-cache test), avoid caching malformed documents as verified, and expose rejection categories, gzip bytes read, request counts and scan durations in DBG.
+
 ## 0.6.0
 - Add opt-in ReplayCatalogV1 import from Enricher in selected channels and forum topics, with explicit sender trust, bounded strict JSON/gzip/JPEG validation, checked MTProto/TDLib ID mapping, incremental per-source cursors, and physical audio identity verification.
 - Apply catalog tags, shared artwork, embedded lyrics and finite ReplayGain in existing storage. Keep missing-field fallback and native playback independent of Enricher. Retain additional whitelisted tags for later UI use.
