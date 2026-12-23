@@ -98,7 +98,7 @@ class WatchActivity:ComponentActivity(){
         }
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);route(intent)}
-    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);SurfaceHub.refreshNotification()}
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);SurfaceHub.refreshNotification()}
     override fun onStart(){super.onStart();started=true;if(!ambient)remote.attach();SurfaceHub.refresh()}
     override fun onStop(){started=false;remote.detach();super.onStop()}
 }
