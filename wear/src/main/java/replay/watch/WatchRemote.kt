@@ -32,12 +32,36 @@ internal data class RemoteState(
 internal data class RemoteRow(val key:String,val title:String,val sub:String,val folder:Boolean,val index:Int)
 internal data class RemotePage(val group:String="",val page:Int=0,val total:Int=0,val rows:List<RemoteRow> = emptyList())
 internal data class WatchDebug(val sent:Int=0,val received:Int=0,val failed:Int=0,val lastRtt:Long=-1,val bytesIn:Long=0,val bytesOut:Long=0)
-internal object TileMemory {
-    @Volatile var last=RemoteState()
-}
-
-/** Only an active watch Activity subscribes. Position interpolates locally; no polling loop. */
-internal class WatchRemote(context:Context):MessageClient.OnMessageReceivedListener,CapabilityClient.OnCapabilityChangedListener{
+/** One foreground/short-lived command session per process. External actions borrow it. */
+internal class WatchRemote private constructor(context:Context):MessageClient.OnMessageReceivedListener,CapabilityClient.OnCapabilityChangedListener{
+    companion object {
+        @Volatile private var instance:WatchRemote?=null
+        fun get(c:Context):WatchRemote=instance?:synchronized(this){instance?:WatchRemote(c.applicationContext).also{instance=it}}
+    }
+    private var foreground=false
+    private data class External(val action:SurfaceAction,val done:(Boolean)->Unit,var id:Long=0)
+    private var external:External?=null
+    private val externalTimeout=Runnable{finishExternal(false)}
+    fun attach(){foreground=true;start()}
+    fun detach(){foreground=false;if(external==null)stop()}
+    fun performSurface(action:SurfaceAction,done:(Boolean)->Unit){
+        if(external!=null){done(false);return}
+        external=External(action,done)
+        handler.postDelayed(externalTimeout,8000)
+        if(!running)start() else if(connected)dispatchExternal() else discover()
+    }
+    private fun dispatchExternal(){
+        val pending=external?:return
+        if(pending.id!=0L||!connected)return
+        if(pending.action.node!=node){finishExternal(false);return}
+        val id=send(pending.action.op,JSONObject(pending.action.args))
+        if(id==0L)finishExternal(false)else pending.id=id
+    }
+    private fun finishExternal(ok:Boolean){
+        val pending=external?:return
+        external=null;handler.removeCallbacks(externalTimeout)
+        try{pending.done(ok)}finally{if(!foreground)stop()}
+    }
     private val app=context.applicationContext
     private val handler=Handler(Looper.getMainLooper())
     private val messages=Wearable.getMessageClient(app)
@@ -109,13 +133,15 @@ internal class WatchRemote(context:Context):MessageClient.OnMessageReceivedListe
     override fun onCapabilityChanged(info:CapabilityInfo){handler.post{if(running)select(info)}}
     private fun select(info:CapabilityInfo){
         val nearby=info.nodes.filter{it.isNearby}.sortedBy{it.id}
-        val chosen=nearby.firstOrNull{it.id==node}?:nearby.firstOrNull()
-        if(chosen==null){node=null;connected=false;status="No nearby Replay phone";state=state.copy(position=state.at(now()),advancing=false);return}
+        val requested=external?.action?.node
+        val chosen=if(requested!=null)nearby.firstOrNull{it.id==requested}else nearby.firstOrNull{it.id==node}?:nearby.firstOrNull()
+        if(chosen==null){node=null;connected=false;status="No nearby Replay phone";state=state.copy(position=state.at(now()),advancing=false);finishExternal(false);return}
+        if(node==chosen.id&&external?.id?.let{it!=0L}==true)return
         if(node!=chosen.id){
             node=chosen.id;token=UUID.randomUUID().toString();serial=0;seq=0;epoch="";times.clear();connected=false
             status="Connecting…";pendingPage=0;pageLoading=false;state=RemoteState();image=null;loadedArtKey=""
         }
-        subscribeId=send("subscribe",JSONObject().put("artKey",loadedArtKey),true)
+        subscribeId=send("subscribe",JSONObject().put("artKey",loadedArtKey).put("surfaces",true),true)
         val attempt=subscribeId;val t=token
         handler.postDelayed({
             if(running&&token==t&&subscribeId==attempt&&!connected){status="Phone not responding — tap Retry"}
@@ -133,7 +159,7 @@ internal class WatchRemote(context:Context):MessageClient.OnMessageReceivedListe
         debug=debug.copy(sent=debug.sent+1,bytesOut=debug.bytesOut+bytes.size)
         val t=token
         messages.sendMessage(dest,WatchWire.REQUEST,bytes).addOnFailureListener{
-            if(running&&token==t){debug=debug.copy(failed=debug.failed+1);notice="Command not delivered";if(pendingPage==id){pageLoading=false;pendingPage=0}}
+            if(running&&token==t){debug=debug.copy(failed=debug.failed+1);notice="Command not delivered";if(pendingPage==id){pageLoading=false;pendingPage=0};if(external?.id==id)finishExternal(false)}
         }
         return id
     }
@@ -180,9 +206,7 @@ internal class WatchRemote(context:Context):MessageClient.OnMessageReceivedListe
                         index=p.optInt("index",-1),queueSize=p.optInt("queueSize").coerceAtLeast(0),shuffle=p.optBoolean("shuffle"),
                         repeat=p.optInt("repeat").coerceIn(0,2),volume=p.optInt("volume"),maxVolume=p.optInt("maxVolume"),
                         artKey=p.optString("artKey"),error=p.optString("error"),received=now())
-                    val updateTile=TileMemory.last.title!=state.title
-                    TileMemory.last=state
-                    if(updateTile)runCatching{androidx.wear.tiles.TileService.getUpdater(app).requestUpdate(ReplayTile::class.java)}
+                    if(external?.id==req&&req>0)finishExternal(true) else dispatchExternal()
                 }
                 "art"->{
                     val hash=p.optString("artKey")
@@ -209,9 +233,10 @@ internal class WatchRemote(context:Context):MessageClient.OnMessageReceivedListe
                 "error"->{
                     notice=p.optString("message","Phone rejected request").take(160)
                     if(req==pendingPage){pendingPage=0;pageLoading=false}
+                    if(external?.id==req&&req>0)finishExternal(false)
                 }
             }
         }
     }
-    fun currentArtwork():Bitmap?=image?.takeIf{loadedArtKey==state.artKey&&state.artKey.isNotEmpty()}
+    fun currentArtwork():Bitmap?=image?.takeIf{loadedArtKey==state.artKey&&state.artKey.isNotEmpty()} ?: SurfaceHub.artwork(state.artKey)
 }

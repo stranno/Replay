@@ -7,9 +7,9 @@ android {
         // Data Layer requires the exact same application ID and signing certificate.
         applicationId = "replay.app"
         minSdk = 30
-        targetSdk = 34
+        targetSdk = 36
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.7.0"
+        versionName = "0.7.1"
     }
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/wear"))
     buildFeatures { compose = true; buildConfig = true }
@@ -25,6 +25,8 @@ android {
 }
 dependencies {
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.wear:wear:1.3.0")
+    implementation("androidx.wear:wear-ongoing:1.0.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.ui:ui:1.8.2")
     implementation("androidx.compose.foundation:foundation:1.8.2")

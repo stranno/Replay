@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+- Add an optional Wear OS ongoing activity during remote playback and a touch intent back to Replay Watch without creating a competing media session on the watch.
+- Add a low-power ambient player with configurable behavior, blurred artwork, rotary volume feedback and haptics.
+- Replace the shortcut-only tile with Now Playing, Quick Play, Up Next and Recently Played tiles; provide actionable playback, favorite and volume complications.
+- Share bounded, event-driven playback and artwork snapshots with nearby paired watches independently of the visible activity. Deduplicate background surface updates, expire stale snapshots, and route external actions through the existing verified command session.
+- Extend Watch DBG and protocol regression tests. Physical Wear OS testing remains required.
+
 ## 0.7.0
 - Add Replay Watch, a lightweight native Wear OS companion with phone transport, artwork, interpolated progress, favorites, volume and rotary input. Browse the current queue and selected local library in bounded pages, including playlists, sources, recent tracks and favorites. Start playback through the existing phone service; resume recent tracks and retain podcast positions.
 - Use versioned, bounded, authenticated Wear Data Layer messages. Subscribe only while the watch application is visible, expire abandoned subscriptions, and avoid audio or metadata transfers from the watch. Add a quick-launch tile, watch-face shortcut complication and communication/CPU/PSS diagnostics.

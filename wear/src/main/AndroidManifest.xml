@@ -1,18 +1,68 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.type.watch" android:required="true" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Replay Watch" android:icon="@drawable/icon" android:theme="@style/WatchTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <application android:name="replay.watch.WatchApp" android:label="Replay Watch" android:icon="@drawable/icon" android:theme="@style/WatchTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
         <activity android:name="replay.watch.WatchActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
-        <service android:name="replay.watch.ReplayTile" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER" android:label="Replay Watch">
+        <service android:name="replay.watch.ReplayTile" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER" android:label="Replay — Now playing">
             <intent-filter><action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER"/></intent-filter>
             <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/icon"/>
         </service>
         <service android:name="replay.watch.ReplayComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay shortcut" android:icon="@drawable/complication">
             <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
             <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.WatchSurfaceListener" android:exported="true">
+            <intent-filter><action android:name="com.google.android.gms.wearable.DATA_CHANGED"/><data android:scheme="wear" android:host="*" android:path="/replay/watch/v1/surface"/></intent-filter>
+            <intent-filter><action android:name="com.google.android.gms.wearable.DATA_CHANGED"/><data android:scheme="wear" android:host="*" android:path="/replay/watch/v1/surface-art"/></intent-filter>
+            <intent-filter><action android:name="com.google.android.gms.wearable.CAPABILITY_CHANGED"/><data android:scheme="wear" android:host="*" android:path="/replay_phone_v1"/></intent-filter>
+        </service>
+        <receiver android:name="replay.watch.WatchSurfaceActionReceiver" android:exported="false"/>
+        <service android:name="replay.watch.ReplayQuickTile" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER" android:label="Replay — Quick play">
+            <intent-filter><action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER"/></intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/icon"/>
+        </service>
+        <service android:name="replay.watch.ReplayQueueTile" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER" android:label="Replay — Up next">
+            <intent-filter><action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER"/></intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/icon"/>
+        </service>
+        <service android:name="replay.watch.ReplayRecentTile" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER" android:label="Replay — Recently played">
+            <intent-filter><action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER"/></intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/icon"/>
+        </service>
+        <service android:name="replay.watch.ReplayPlayComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Play / Pause" android:icon="@drawable/ic_play">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.ReplayNextComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Next track" android:icon="@drawable/ic_next">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.ReplayPreviousComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Previous track" android:icon="@drawable/ic_previous">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.ReplayFavoriteComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Favorite" android:icon="@drawable/ic_heart">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.ReplayNowComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Now playing" android:icon="@drawable/complication">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT,LONG_TEXT,SMALL_IMAGE"/>
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
+        </service>
+        <service android:name="replay.watch.ReplayVolumeComplication" android:exported="true" android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER" android:label="Replay — Volume" android:icon="@drawable/ic_volume">
+            <intent-filter><action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST"/></intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="ICON,SHORT_TEXT,RANGED_VALUE"/>
             <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0"/>
         </service>
     </application>

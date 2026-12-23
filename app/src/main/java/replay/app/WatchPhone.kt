@@ -14,6 +14,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.common.util.UnstableApi
+import com.google.android.gms.wearable.CapabilityClient
+import com.google.android.gms.wearable.CapabilityInfo
+import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
@@ -45,6 +48,19 @@ internal object WatchPhone {
     private val leases=LinkedHashMap<String,Lease>()
     @Volatile private var interested=false
     private var sequence=0L
+    private var surfaceNodes=emptySet<String>()
+    private var surfaceFingerprint=""
+    private var surfaceArt=""
+    private var surfaceLastAt=0L
+    private var surfacePosition=0L
+    private var surfaceAdvancing=false
+    private var surfaceSpeed=1f
+    private var surfaceDuration=0L
+    private var recentMarker=""
+    private var recentLoading=false
+    private var surfaceRecent=emptyList<JSONObject>()
+    private var surfaceRecentAccount=0L
+    private val surfaceListener=CapabilityClient.OnCapabilityChangedListener{info->main.post{surfaceCapability(info)}}
     private val epoch=java.util.UUID.randomUUID().toString()
     private var restoreAt=-60000L
     private var detail:Detail?=null
@@ -61,6 +77,11 @@ internal object WatchPhone {
 
     fun init(c:Context) {
         context=c.applicationContext
+        runCatching{
+            val capability=Wearable.getCapabilityClient(context)
+            capability.addListener(surfaceListener,WatchWire.WATCH)
+            capability.getCapability(WatchWire.WATCH,CapabilityClient.FILTER_REACHABLE).addOnSuccessListener{surfaceCapability(it)}
+        }
         Indexer.observe{
             revision.incrementAndGet()
             if(interested)main.post{
@@ -73,6 +94,7 @@ internal object WatchPhone {
         Telegram.observe{if(interested)main.post{staleDetail=true;playerChanged()}}
         PersonalStore.observe{
             if(interested)main.post{
+                if(surfaceNodes.isNotEmpty()&&recentSignature()!=recentMarker)playerChanged()
                 val d=detail
                 if(d!=null&&d.favorite!=d.favoriteAliases.any{it in PersonalStore.current(Telegram.accountId).favorites}){
                     detail=d.copy(favorite=!d.favorite);playerChanged()
@@ -82,10 +104,17 @@ internal object WatchPhone {
     }
 
     private fun now()=SystemClock.elapsedRealtime()
+    private fun surfaceCapability(info:CapabilityInfo){
+        val nodes=info.nodes.filter{it.isNearby}.map{it.id}.toSet()
+        if(nodes==surfaceNodes)return
+        surfaceNodes=nodes;surfaceFingerprint="";surfaceArt="";recentMarker="";surfaceRecent=emptyList()
+        prune()
+        if(nodes.isNotEmpty())playerChanged()
+    }
     private fun prune(){
         val was=interested
         leases.entries.removeAll{!WatchWire.live(now()-it.value.seen)}
-        interested=leases.isNotEmpty()
+        interested=leases.isNotEmpty()||surfaceNodes.isNotEmpty()
         if(was&&!interested){
             detail=null;loadingDetail="";loadGeneration++
             main.removeCallbacks(publishTask)
@@ -125,6 +154,9 @@ internal object WatchPhone {
                 restoreAt=now()
                 runCatching{worker.execute{runCatching{Telegram.restoreStored(context)};main.post{playerChanged()}}}
             }
+            if(q.optBoolean("surfaces")&&surfaceNodes.isEmpty())runCatching{
+                Wearable.getCapabilityClient(context).getCapability(WatchWire.WATCH,CapabilityClient.FILTER_REACHABLE).addOnSuccessListener{surfaceCapability(it)}
+            }
             publish(node,id)
             return
         }
@@ -148,6 +180,7 @@ internal object WatchPhone {
             error(node,lease,id,"No active track. Open Library to play.");return
         }
         val key=p.currentMediaItem!!.mediaId
+        if(q.has("expectedKey")&&q.optString("expectedKey")!=key){error(node,lease,id,"Track changed; try again");return}
         when(op){
             "play","pause"->{
                 val play=op=="play"
@@ -195,14 +228,12 @@ internal object WatchPhone {
         val d=detail?.takeIf{it.key==key}
         val audio=context.getSystemService(AudioManager::class.java)
         val seq=++sequence
-        for((node,lease) in leases.toMap()){
-            if(only!=null&&node!=only)continue
-            val state=JSONObject().put("seq",seq).put("ready",Telegram.isReady()&&Telegram.accountId!=0L)
+        val state=JSONObject().put("seq",seq).put("ready",Telegram.isReady()&&Telegram.accountId!=0L)
                 .put("key",key).put("title",active?.mediaMetadata?.title?.toString()?.take(240).orEmpty())
                 .put("artist",active?.mediaMetadata?.artist?.toString()?.take(160).orEmpty())
                 .put("format",d?.format.orEmpty()).put("favorite",d?.favorite?:false).put("favoriteKnown",d!=null)
                 .put("position",active?.currentPosition?.coerceAtLeast(0L)?:0L).put("duration",active?.duration?.coerceAtLeast(0L)?:0L)
-                .put("playing",active!=null&&active.playWhenReady&&active.playbackState!=Player.STATE_ENDED)
+                .put("playing",active!=null&&active.playWhenReady&&active.playerError==null&&active.playbackState in listOf(Player.STATE_READY,Player.STATE_BUFFERING))
                 .put("advancing",active?.isPlaying==true).put("buffering",active?.playbackState==Player.STATE_BUFFERING)
                 .put("speed",active?.playbackParameters?.speed?.toDouble()?:1.0)
                 .put("previous",active?.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)==true)
@@ -213,13 +244,81 @@ internal object WatchPhone {
                 .put("volume",runCatching{audio?.getStreamVolume(AudioManager.STREAM_MUSIC)?:0}.getOrDefault(0))
                 .put("maxVolume",runCatching{audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?:0}.getOrDefault(0))
                 .put("error",active?.playerError?.errorCodeName.orEmpty()).put("artKey",d?.imageKey.orEmpty())
-            response(node,lease,"state",request,state)
+        if(surfaceNodes.isNotEmpty())publishSurface(state,active,d)
+        for((node,lease) in leases.toMap()){
+            if(only!=null&&node!=only)continue
+            response(node,lease,"state",request,JSONObject(state.toString()))
             if(d!=null&&d.imageKey.isNotEmpty()&&lease.art!=d.imageKey){
                 // Artwork is separate from the small state packet, at most once per lease/image.
                 lease.art=d.imageKey
                 response(node,lease,"art",0,JSONObject().put("key",key).put("artKey",d.imageKey).put("image",d.image))
             }
         }
+    }
+    /** One bounded, replace-in-place snapshot; no position timer or queued mutations. */
+    private fun publishSurface(state:JSONObject,p:Player?,d:Detail?){
+        val key=state.optString("key")
+        val queue=mutableListOf<JSONObject>()
+        if(p!=null){
+            val timeline=p.currentTimeline;val seen=mutableSetOf(p.currentMediaItemIndex);var i=p.currentMediaItemIndex
+            repeat(3){
+                if(i in 0 until timeline.windowCount){
+                    i=timeline.getNextWindowIndex(i,p.repeatMode,p.shuffleModeEnabled)
+                    if(i in 0 until p.mediaItemCount&&seen.add(i)){
+                        val m=p.getMediaItemAt(i)
+                        if(validKey(m.mediaId))queue.add(row(m.mediaId,m.mediaMetadata.title?.toString().orEmpty(),m.mediaMetadata.artist?.toString().orEmpty(),index=i))
+                    }
+                }
+            }
+        }
+        if(surfaceRecentAccount!=Telegram.accountId){surfaceRecent=emptyList();recentMarker="";surfaceRecentAccount=Telegram.accountId}
+        if(!state.optBoolean("ready")){surfaceRecent=emptyList();recentMarker=""}else loadSurfaceRecent()
+        val data=JSONObject(state.toString()).put("v",WatchWire.VERSION).put("epoch",epoch)
+            .put("recent",JSONArray(surfaceRecent)).put("upNext",JSONArray(queue))
+        val pos=state.optLong("position");val duration=state.optLong("duration")
+        val marker=JSONObject(data.toString()).apply{remove("seq");remove("position")}.toString()
+        val elapsed=now()-surfaceLastAt
+        val predicted=surfacePosition+if(surfaceAdvancing)(elapsed.coerceAtLeast(0)*surfaceSpeed).toLong()else 0L
+        val seek=kotlin.math.abs(pos-predicted.coerceAtMost(if(surfaceDuration>0)surfaceDuration else Long.MAX_VALUE))>2500
+        if(marker!=surfaceFingerprint||seek){
+            data.put("sentAt",System.currentTimeMillis())
+            val bytes=data.toString().toByteArray(Charsets.UTF_8)
+            if(bytes.size<=WatchWire.MAX_BYTES){
+                surfaceFingerprint=marker;surfaceLastAt=now();surfacePosition=pos;surfaceDuration=duration
+                surfaceAdvancing=state.optBoolean("advancing");surfaceSpeed=state.optDouble("speed",1.0).toFloat()
+                Wearable.getDataClient(context).putDataItem(PutDataRequest.create(WatchWire.SURFACE).setData(bytes).setUrgent())
+                    .addOnFailureListener{main.post{surfaceFingerprint=""}}
+            }
+        }
+        val art=d?.imageKey.orEmpty()
+        if(art!=surfaceArt){
+            surfaceArt=art
+            val payload=JSONObject().put("v",WatchWire.VERSION).put("key",key).put("artKey",art).put("image",d?.image.orEmpty())
+            Wearable.getDataClient(context).putDataItem(PutDataRequest.create(WatchWire.SURFACE_ART).setData(payload.toString().toByteArray(Charsets.UTF_8)).setUrgent())
+                .addOnFailureListener{main.post{surfaceArt=""}}
+        }
+    }
+    private fun recentSignature():String{
+        val account=Telegram.accountId;val view=PersonalStore.current(account)
+        return "$account|${RecordingCatalog.saver()}|${view.history.firstOrNull()?.id.orEmpty()}"
+    }
+    /** Resolve at most three history entries on the existing serial library worker, only on changes. */
+    private fun loadSurfaceRecent(){
+        val stamp=recentSignature();if(recentLoading||stamp==recentMarker)return
+        val account=Telegram.accountId;if(account==0L)return
+        recentLoading=true
+        try{worker.execute{
+            val result=runCatching{
+                val catalog=model(account);val view=catalog.project(PersonalStore.ensure(account))
+                groupTracks("recent",catalog,view).orEmpty().take(3).map{row(it.key,it.title,it.artist)}
+            }.getOrNull()
+            main.post{
+                recentLoading=false
+                if(account==Telegram.accountId&&surfaceNodes.isNotEmpty()&&result!=null){
+                    recentMarker=stamp;surfaceRecent=result;playerChanged()
+                }
+            }
+        }}catch(_:Exception){recentLoading=false}
     }
     private fun model(account:Long):RecordingCatalog{
         val rev=revision.get();val saver=RecordingCatalog.saver()
@@ -249,8 +348,10 @@ internal object WatchPhone {
         try{worker.execute{
             val result=runCatching{
                 val track=Library.track(key)?:return@runCatching null
-                val aliases=model(account).aliases(key).toSet()
-                val fav=PersonalStore.ensure(account).favorites.any{it in aliases}
+                val catalog=model(account)
+                val aliases=catalog.aliases(key).toSet()
+                val personal=PersonalStore.ensure(account)
+                val fav=personal.favorites.any{it in aliases}
                 val (hash,encoded)=image(track)
                 Detail(key,track.formatLabel,fav,encoded,hash,aliases)
             }.getOrNull()
@@ -353,7 +454,7 @@ internal object WatchPhone {
             val result=runCatching{
                 val catalog=model(account);val view=catalog.project(PersonalStore.ensure(account))
                 val rows=groupTracks(group,catalog,view)?:error("Group missing")
-                val selected=if(key.isBlank())0 else rows.indexOfFirst{it.key==key}
+                val selected=if(key.isBlank())if(q.optBoolean("shuffle")&&rows.isNotEmpty())rows.indices.random() else 0 else rows.indexOfFirst{it.key==key}
                 require(selected in rows.indices)
                 // Bound explicit remote queue construction. No phone-side network fetch.
                 val start=(selected-250).coerceAtLeast(0);val end=(start+500).coerceAtMost(rows.size)
@@ -367,7 +468,7 @@ internal object WatchPhone {
                 if(plan==null){error(node,lease,id,"No available tracks");return@post}
                 withPlayer(node,lease,id){p->
                     if(account!=Telegram.accountId||Downloads.isClearing||!validKey(plan.preferredKey)||plan.saver!=RecordingCatalog.saver()||plan.sources!=Library.sources(account).map{it.key}.toSet()){error(node,lease,id,"Library changed");return@withPlayer}
-                    p.shuffleModeEnabled=false
+                    p.shuffleModeEnabled=q.optBoolean("shuffle")
                     p.setMediaItems(plan.items,plan.index,plan.position);p.prepare();p.play()
                     publish(node,id)
                 }

@@ -15,6 +15,13 @@ public class WatchWireTest {
         check(WatchWire.position(100,Long.MAX_VALUE,0,true,1f)<=100+WatchWire.STALE_MS);
         check(WatchWire.matches("key","key",1,2) && !WatchWire.matches("key","other",1,2));
         check(!WatchWire.matches("key","key",2,2));
+        check(WatchWire.surfaceLifetime(20000,80000,2f)==150000);
+        check(WatchWire.surfaceLifetime(0,0,1f)==WatchWire.SURFACE_UNKNOWN_MS);
+        check(WatchWire.surfaceLifetime(0,Long.MAX_VALUE/2,1f)==86400000L);
+        check(WatchWire.freshSurface(149999,20000,80000,2f,true));
+        check(!WatchWire.freshSurface(150001,20000,80000,2f,true));
+        check(!WatchWire.freshSurface(-31000,0,0,1f,true));
+        check(!WatchWire.freshSurface(86400001,0,0,1f,false));
         System.out.println("Replay Watch protocol, bounds, stale state and seek checks passed");
     }
 }

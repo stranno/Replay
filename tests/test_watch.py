@@ -40,8 +40,32 @@ class WatchTests(unittest.TestCase):
         app=watch.find("application")
         self.assertEqual(app.find("meta-data").get(A+"value"),"false")
         self.assertEqual(app.find("activity").get(A+"name"),"replay.watch.WatchActivity")
-        for service in app.findall("service"):
-            self.assertTrue(service.get(A+"permission").startswith("com.google.android.wearable.permission.BIND_"))
+        services=app.findall("service")
+        for service in services:
+            if service.get(A+"name")=="replay.watch.WatchSurfaceListener":
+                paths={d.get(A+"path") for d in service.findall("intent-filter/data")}
+                self.assertEqual(paths,{"/replay/watch/v1/surface","/replay/watch/v1/surface-art","/replay_phone_v1"})
+                self.assertNotIn("BIND_LISTENER",ET.tostring(service,encoding="unicode"))
+            else:
+                self.assertTrue(service.get(A+"permission").startswith("com.google.android.wearable.permission.BIND_"))
+        self.assertEqual(sum("BIND_TILE_PROVIDER" in (s.get(A+"permission") or "") for s in services),4)
+        self.assertEqual(sum("BIND_COMPLICATION_PROVIDER" in (s.get(A+"permission") or "") for s in services),7)
+        self.assertEqual(app.find("receiver").get(A+"exported"),"false")
         service=next(s for s in phone.find("application").findall("service") if s.get(A+"name")==".WatchMessageService")
         self.assertEqual(service.find("intent-filter/data").get(A+"path"),"/replay/watch/v1/request")
         self.assertNotIn("BIND_LISTENER",ET.tostring(service,encoding="unicode"))
+
+
+    def test_surface_contract(self):
+        phone=(ROOT/"app/src/main/java/replay/app/WatchPhone.kt").read_text()
+        surfaces=(ROOT/"wear/src/main/java/replay/watch/ReplaySurfaces.kt").read_text()
+        hub=(ROOT/"wear/src/main/java/replay/watch/SurfaceHub.kt").read_text()
+        activity=(ROOT/"wear/src/main/java/replay/watch/WatchActivity.kt").read_text()
+        self.assertIn("PutDataRequest.create(WatchWire.SURFACE)",phone)
+        self.assertIn("PutDataRequest.create(WatchWire.SURFACE_ART)",phone)
+        self.assertIn("marker!=surfaceFingerprint||seek",phone)
+        self.assertIn("TileClicks.consume",surfaces)
+        self.assertIn("lastClickableId",surfaces)
+        self.assertIn("OngoingActivity",hub)
+        self.assertIn("AmbientLifecycleObserver",activity)
+        self.assertIn("if(ambient){AmbientScreen(ambientTick);return}",activity)

@@ -11,7 +11,18 @@ public final class WatchWire {
     public static final int VERSION = 1, MAX_BYTES = 60 * 1024, MAX_REQUEST = 4096, PAGE = 24;
     public static final long LEASE_MS = 90000, RENEW_MS = 40000, STALE_MS = 95000;
     public static final String REQUEST = "/replay/watch/v1/request", RESPONSE = "/replay/watch/v1/response";
-    public static final String PHONE = "replay_phone_v1";
+    public static final String PHONE = "replay_phone_v1", WATCH = "replay_watch_surfaces_v1";
+    public static final String SURFACE = "/replay/watch/v1/surface", SURFACE_ART = "/replay/watch/v1/surface-art";
+    public static final long SURFACE_UNKNOWN_MS = 15 * 60 * 1000L;
+    /** A cached snapshot cannot indefinitely claim that a lost phone is still playing. */
+    public static long surfaceLifetime(long position,long duration,float speed) {
+        if (duration <= 0) return SURFACE_UNKNOWN_MS;
+        long remaining = (long)Math.min(24*60*60*1000L, Math.max(0,duration-Math.max(0,position)) / (double)Math.max(.1f,Math.min(speed,4f)));
+        return Math.max(120000L, Math.min(24*60*60*1000L,remaining+120000L));
+    }
+    public static boolean freshSurface(long age,long position,long duration,float speed,boolean playing) {
+        return age >= -30000L && age <= (playing ? surfaceLifetime(position,duration,speed) : 24*60*60*1000L);
+    }
     private static final Pattern SESSION = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Set<String> OPS = new HashSet<>(Arrays.asList("subscribe","unsubscribe","play","pause","previous","next","seek","volume","favorite","shuffle","repeat","queue","jump","browse","playGroup","resume"));
     public static boolean validSession(String value) { return SESSION.matcher(value).matches(); }

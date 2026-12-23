@@ -1,6 +1,24 @@
 package replay.watch
 
 import android.os.Bundle
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.wear.ambient.AmbientLifecycleObserver
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.border
+import java.text.SimpleDateFormat
+import java.util.Date
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -48,21 +66,76 @@ private val fg=Color(0xFFEBF3EF)
 
 class WatchActivity:ComponentActivity(){
     private lateinit var remote:WatchRemote
+    private var ambient by mutableStateOf(false)
+    private var ambientTick by mutableLongStateOf(System.currentTimeMillis())
+    private var request by mutableStateOf(0 to "now")
+    private var started=false
+    private val ambientObserver by lazy{AmbientLifecycleObserver(this,object:AmbientLifecycleObserver.AmbientLifecycleCallback{
+        override fun onEnterAmbient(ambientDetails:AmbientLifecycleObserver.AmbientDetails){
+            ambient=true;ambientTick=System.currentTimeMillis()
+        }
+        override fun onUpdateAmbient(){ambientTick=System.currentTimeMillis()}
+        override fun onExitAmbient(){ambient=false;if(started)remote.attach()}
+    })}
+    private fun route(intent:Intent?){val s=intent?.getStringExtra("screen")?:return;if(s in listOf("now","volume","queue","recent","playlists"))request=(request.first+1) to s}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        remote=WatchRemote(this)
+        remote=WatchRemote.get(this)
+        route(intent)
+        lifecycle.addObserver(ambientObserver)
         setContent{
             MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=Color.Black,surface=surface,onSurface=fg)){
-                Surface(modifier=Modifier.fillMaxSize(),color=Color.Black){WatchContent(remote)}
+                Surface(modifier=Modifier.fillMaxSize(),color=Color.Black){
+                    // Ambient replaces the interactive screen, suspending its graphical position ticker.
+                    WatchContent(remote,request,ambient,ambientTick)
+                }
             }
         }
+        val prefs=getSharedPreferences("watch_ui",MODE_PRIVATE)
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("asked_notifications",false)){
+            prefs.edit().putBoolean("asked_notifications",true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),701)
+        }
     }
-    override fun onStart(){super.onStart();remote.start()}
-    override fun onStop(){remote.stop();super.onStop()}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);route(intent)}
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray){super.onRequestPermissionsResult(requestCode,permissions,grantResults);SurfaceHub.refreshNotification()}
+    override fun onStart(){super.onStart();started=true;if(!ambient)remote.attach();SurfaceHub.refresh()}
+    override fun onStop(){started=false;remote.detach();super.onStop()}
 }
 
 @Composable
-private fun WatchContent(r:WatchRemote){
+private fun AmbientScreen(tick:Long){
+    val ctx=LocalContext.current
+    // Event-driven snapshot is shared with the indicator, tiles and complications.
+    val s=SurfaceHub.display
+    val setting=WatchSettings.ambient(ctx)
+    val show=setting==2||setting==1&&s.playing
+    val clock=remember(tick){SimpleDateFormat("HH:mm",Locale.getDefault()).format(Date(tick))}
+    Column(Modifier.fillMaxSize().background(Color.Black).padding(horizontal=20.dp,vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+        Text(clock,color=Color(0xFFB7C7BF),fontSize=12.sp)
+        if(show&&s.key.isNotBlank()){
+            Spacer(Modifier.height(6.dp))
+            Label(s.title,Color(0xFFBBCDC4),maxLines=2)
+            Label(s.artist,Color(0xFF899C93),true)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.CenterVertically){
+                AmbientControl(R.drawable.ic_previous,"Previous",s.transport("previous"),42)
+                AmbientControl(if(s.playing)R.drawable.ic_pause else R.drawable.ic_play,if(s.playing)"Pause" else "Play",s.transport(if(s.playing)"pause" else "play"),54)
+                AmbientControl(R.drawable.ic_next,"Next",s.transport("next"),42)
+            }
+            Spacer(Modifier.height(10.dp));Label(s.format,Color(0xFF899C93),true)
+        }
+    }
+}
+@Composable
+private fun AmbientControl(res:Int,label:String,a:SurfaceAction?,size:Int){
+    Box(Modifier.size(size.dp).clip(CircleShape).border(1.dp,Color(0xFF758A81),CircleShape).clickable(enabled=a!=null,role=Role.Button){a?.let{SurfaceHub.execute(it){}}},contentAlignment=Alignment.Center){
+        Icon(painterResource(res),label,Modifier.size(22.dp),tint=if(a!=null)Color(0xFFA8BDB3)else Color(0xFF46524D))
+    }
+}
+
+@Composable
+private fun WatchContent(r:WatchRemote,request:Pair<Int,String>,ambient:Boolean,ambientTick:Long){
     var screen by rememberSaveable{mutableStateOf("now")}
     var group by rememberSaveable{mutableStateOf("root")}
     var groupTitle by rememberSaveable{mutableStateOf("Library")}
@@ -75,13 +148,22 @@ private fun WatchContent(r:WatchRemote){
             group=parentGroup;groupTitle=parentTitle;parentGroup="root";parentTitle="Library";pageNo=0
         }else screen="now"
     }
-    BackHandler(screen!="now"){back()}
-    LaunchedEffect(screen,group,pageNo,r.connected){
-        if(r.connected)when(screen){"library"->r.browse(group,pageNo);"queue"->r.queue(pageNo)}
+    BackHandler(screen!="now"&&!ambient){back()}
+    LaunchedEffect(request){
+        when(request.second){
+            "now"->screen="now"
+            "volume"->screen="volume"
+            "queue"->{screen="queue";pageNo=(r.state.index.coerceAtLeast(0)/WatchWire.PAGE)}
+            "recent","playlists"->{library();group=request.second;groupTitle=if(group=="recent")"Recently played" else "Playlists"}
+        }
+    }
+    LaunchedEffect(screen,group,pageNo,r.connected,ambient){
+        if(r.connected&&!ambient)when(screen){"library"->r.browse(group,pageNo);"queue"->r.queue(pageNo)}
     }
     // Success/failure notices are visible, but do not permanently cover transport.
     val notice=r.notice
     LaunchedEffect(notice){if(notice.isNotEmpty()){delay(3500);r.clearNotice()}}
+    if(ambient){AmbientScreen(ambientTick);return}
     Box(Modifier.fillMaxSize()){
         when(screen){
             "now"->NowScreen(r,{screen="queue";pageNo=(r.state.index.coerceAtLeast(0)/WatchWire.PAGE)},{library()})
@@ -93,9 +175,10 @@ private fun WatchContent(r:WatchRemote){
             },onTrack={row->
                 r.command("playGroup",JSONObject().put("group",group).put("key",row.key));screen="now"
             },onPlayAll=if(group !in listOf("root","playlists","sources")){ {r.command("playGroup",JSONObject().put("group",group));screen="now"} }else null,
-                localOptions=if(group=="root")listOf("Volume" to {screen="volume"},"Playback options" to {screen="options"},"DBG" to {screen="debug"})else emptyList())
+                localOptions=if(group=="root")listOf("Volume" to {screen="volume"},"Playback options" to {screen="options"},"Watch settings" to {screen="settings"},"DBG" to {screen="debug"})else emptyList())
             "volume"->VolumeScreen(r,::back)
             "options"->OptionScreen(r,::back)
+            "settings"->WatchSettingsScreen(::back)
             "debug"->DebugScreen(r,::back)
         }
         if(notice.isNotBlank())Text(notice,Modifier.align(Alignment.BottomCenter).padding(horizontal=20.dp,vertical=5.dp)
@@ -131,21 +214,45 @@ private fun RotaryVolume(r:WatchRemote,content:@Composable (Modifier)->Unit){
     val focus=remember{FocusRequester()}
     var accumulated by remember{mutableFloatStateOf(0f)}
     var last by remember{mutableLongStateOf(0L)}
+    var show by remember{mutableStateOf(false)}
+    val view=LocalView.current
+    LaunchedEffect(last){if(last>0){show=true;delay(1400);show=false}}
     val modifier=Modifier.focusRequester(focus).onRotaryScrollEvent{
         if(!r.connected)return@onRotaryScrollEvent false
         accumulated+=it.verticalScrollPixels
         val now=SystemClock.elapsedRealtime()
         if(abs(accumulated)>=20f&&now-last>=140){
             r.command("volume",JSONObject().put("delta",if(accumulated>0)1 else -1));accumulated=0f;last=now
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
         true
     }.focusable()
     LaunchedEffect(Unit){focus.requestFocus()}
-    content(modifier)
+    Box(Modifier.fillMaxSize()){
+        content(modifier)
+        if(show&&r.connected&&r.state.maxVolume>0){
+            val fraction=(r.state.volume.toFloat()/r.state.maxVolume).coerceIn(0f,1f)
+            Canvas(Modifier.fillMaxSize().padding(5.dp)){
+                val width=5.dp.toPx();val inset=width/2
+                val pos=Offset(inset,inset);val arcSize=Size(size.width-width,size.height-width)
+                drawArc(Color(0xFF344C43),135f,270f,false,pos,arcSize,style=Stroke(width,cap=StrokeCap.Round))
+                if(fraction>0)drawArc(mint,135f,270f*fraction,false,pos,arcSize,style=Stroke(width,cap=StrokeCap.Round))
+            }
+            Text("Volume ${(fraction*100).toInt()}%",Modifier.align(Alignment.BottomCenter).padding(bottom=6.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF213E35)).padding(horizontal=10.dp,vertical=4.dp),fontSize=10.sp,color=fg)
+        }
+    }
 }
 @Composable
 private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
     val s=r.state
+    val context=LocalContext.current
+    val useArtwork=WatchSettings.artwork(context)
+    val artwork=r.currentArtwork()
+    // Tiny, precomputed low-pass background; no animation, GPU effect or per-frame filtering.
+    val blurred=remember(artwork,useArtwork){if(artwork!=null&&useArtwork){
+        val tiny=Bitmap.createScaledBitmap(artwork,12,12,true)
+        Bitmap.createScaledBitmap(tiny,96,96,true).also{if(tiny!==artwork&&tiny!==it)tiny.recycle()}
+    }else null}
     var tick by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(s.received,s.advancing,r.connected){
         tick=SystemClock.elapsedRealtime()
@@ -156,6 +263,10 @@ private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
     RotaryVolume(r){rotary->
         BoxWithConstraints(Modifier.fillMaxSize().then(rotary),contentAlignment=Alignment.Center){
             val compact=maxHeight<210.dp
+            if(blurred!=null&&r.connected&&s.key.isNotBlank()){
+                Image(blurred.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=0.66f)))
+            }
             val small=if(compact)38 else 44
             if(!r.connected||s.key.isBlank()){
                 Column(Modifier.fillMaxWidth(0.77f).padding(vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -166,9 +277,13 @@ private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
                 }
             }else{
                 Column(Modifier.fillMaxSize().padding(horizontal=10.dp,vertical=if(compact)7.dp else 12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    Row(Modifier.fillMaxWidth(if(compact)0.78f else 0.86f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        val bitmap=r.currentArtwork()
-                        if(bitmap!=null)Image(bitmap.asImageBitmap(),"Album artwork",Modifier.size(if(compact)36.dp else 46.dp).clip(RoundedCornerShape(8.dp)))
+                    if(blurred!=null){
+                        Column(Modifier.fillMaxWidth(0.82f),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text(s.title.ifBlank{"Unknown title"},color=fg,fontWeight=FontWeight.Bold,fontSize=if(compact)13.sp else 15.sp,maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=15.sp,textAlign=TextAlign.Center)
+                            Text(s.artist,color=Color(0xFFBCD2CA),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
+                        }
+                    }else Row(Modifier.fillMaxWidth(if(compact)0.78f else 0.86f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        if(artwork!=null)Image(artwork.asImageBitmap(),"Album artwork",Modifier.size(if(compact)36.dp else 46.dp).clip(RoundedCornerShape(8.dp)))
                         else Image(painterResource(R.drawable.icon),"Replay",Modifier.size(if(compact)36.dp else 46.dp).clip(RoundedCornerShape(8.dp)))
                         Column(Modifier.weight(1f),horizontalAlignment=Alignment.Start){
                             Text(s.title.ifBlank{"Unknown title"},color=fg,fontWeight=FontWeight.Bold,fontSize=if(compact)13.sp else 15.sp,maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=15.sp)
@@ -194,7 +309,7 @@ private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
                     }
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
-                        Control(R.drawable.ic_heart,if(s.favorite)"Remove favorite" else "Add favorite",{r.command("favorite",JSONObject().put("key",s.key).put("on",!s.favorite))},size=36,enabled=s.favoriteKnown,active=s.favorite)
+                        Control(if(s.favorite)R.drawable.ic_heart else R.drawable.ic_heart_outline,if(s.favorite)"Remove favorite" else "Add favorite",{r.command("favorite",JSONObject().put("key",s.key).put("on",!s.favorite))},size=36,enabled=s.favoriteKnown,active=s.favorite)
                         Control(R.drawable.ic_queue,"Queue",queue,size=36)
                         Control(R.drawable.ic_library,"Library",library,size=36)
                     }
@@ -267,6 +382,24 @@ private fun OptionScreen(r:WatchRemote,back:()->Unit){
     }
 }
 @Composable
+private fun WatchSettingsScreen(back:()->Unit){
+    val ctx=LocalContext.current
+    var aod by remember{mutableIntStateOf(WatchSettings.ambient(ctx))}
+    var artwork by remember{mutableStateOf(WatchSettings.artwork(ctx))}
+    var ongoing by remember{mutableStateOf(WatchSettings.ongoing(ctx))}
+    ScalingLazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=18.dp,vertical=24.dp),autoCentering=null,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
+        item{Label("Watch settings",mint)}
+        item{Pill("AOD: "+listOf("off","playing","while open")[aod]){aod=(aod+1)%3;WatchSettings.setAmbient(ctx,aod)}}
+        item{Pill("Artwork: "+if(artwork)"blurred" else "black"){artwork=!artwork;WatchSettings.setArtwork(ctx,artwork)}}
+        item{Pill("Ongoing icon: "+if(ongoing)"on" else "off"){
+            ongoing=!ongoing;WatchSettings.setOngoing(ctx,ongoing)
+            if(ongoing&&Build.VERSION.SDK_INT>=33&&ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)(ctx as? WatchActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),701)
+        }}
+        item{Label("AOD follows system settings",inactive,true,maxLines=2)}
+        item{Pill("Back",onClick=back)}
+    }
+}
+@Composable
 private fun DebugScreen(r:WatchRemote,back:()->Unit){
     val d=r.debug
     var pss by remember{mutableLongStateOf(0L)}
@@ -281,13 +414,14 @@ private fun DebugScreen(r:WatchRemote,back:()->Unit){
             last=now;used=total
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp,Alignment.CenterVertically)){
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp,Alignment.CenterVertically)){
         Label("Replay Watch ${BuildConfig.VERSION_NAME}",mint,true)
         Label(if(r.connected)"Phone connected" else r.status,fg,true,maxLines=2)
         Label("TX ${d.sent}  RX ${d.received}  errors ${d.failed}",inactive,true)
         Label("Last RTT: ${if(d.lastRtt<0)"—" else "${d.lastRtt} ms"}",inactive,true)
         Label("In ${d.bytesIn/1024} KiB · Out ${d.bytesOut/1024} KiB",inactive,true)
         Label("PSS ${pss} MiB · CPU ${cpu}%",inactive,true)
+        Label(SurfaceHub.debugLine(),inactive,true,maxLines=2)
         Pill("Back",onClick=back)
     }
 }
