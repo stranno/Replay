@@ -63,6 +63,7 @@ public final class PrefixTagsTest {
         ByteArrayOutputStream body=new ByteArrayOutputStream();
         id3Frame(body,"TIT2",new byte[]{0,'E','l',' ','m',(byte)0xE1,'s'});
         id3Frame(body,"TALB",new byte[]{3,'A','l','b','u','m'});
+        id3Frame(body,"TPE2",utf("\u0003Various Artists"));
         id3Frame(body,"TXXX",utf("\u0003REPLAYGAIN_TRACK_GAIN\u0000-7.5 dB"));
         id3Frame(body,"APIC",new byte[]{0,'i','m','a','g','e','/','j','p','e','g',0,3,0,1,2,3});
         byte[] b=body.toByteArray();ByteArrayOutputStream o=new ByteArrayOutputStream();
@@ -72,7 +73,7 @@ public final class PrefixTagsTest {
     public static void main(String[] args)throws Exception{
         File f=File.createTempFile("replay-prefix",".bin");
         try{
-            byte[] flac=flac("TITLE=Example","ARTIST=Test","ALBUM=Collection","GENRE=Electronic","LYRICS=[00:01.00]Test line","REPLAYGAIN_TRACK_GAIN=-6.5 dB","REPLAYGAIN_ALBUM_PEAK=1.02");
+            byte[] flac=flac("TITLE=Example","ARTIST=Test","ALBUM=Collection","ALBUMARTIST=Various Artists","GENRE=Electronic","LYRICS=[00:01.00]Test line","REPLAYGAIN_TRACK_GAIN=-6.5 dB","REPLAYGAIN_ALBUM_PEAK=1.02");
             // A sparse file may report a huge length even though only a prefix is trustworthy.
             try(RandomAccessFile r=new RandomAccessFile(f,"rw")){r.write(flac);r.setLength(50L*1024*1024);}
             PrefixTags.Result r=PrefixTags.scan(f,4);
@@ -81,16 +82,18 @@ public final class PrefixTagsTest {
             check(r.state.equals("NEED")&&r.needed==flac.length,"never read unverified sparse tail");
             r=PrefixTags.scan(f,flac.length);
             check(r.state.equals("READY")&&r.duration==2&&r.genre.equals("Electronic")&&r.title.equals("Example"),"FLAC metadata before audio");
+            check(r.albumArtist.equals("Various Artists")&&r.artist.equals("Test"),"Independent FLAC album and track artists");
             check(r.lyrics.state.equals("PRESENT")&&r.lyrics.text.contains("Test line"),"embedded synced lyrics");
             check(r.gain.track==-6.5&&r.gain.albumPeak==1.02,"FLAC ReplayGain");
             byte[] noLyrics=flac("TITLE=Example");Files.write(f.toPath(),noLyrics);
             check(PrefixTags.scan(f,noLyrics.length).lyrics.state.equals("ABSENT"),"verified absent");
             for(boolean opus:new boolean[]{true,false}){
-                byte[] ogg=ogg(opus,"TITLE=Ogg","LYRICS=Test line","REPLAYGAIN_TRACK_GAIN=-4 dB");Files.write(f.toPath(),ogg);
+                byte[] ogg=ogg(opus,"TITLE=Ogg",opus?"ALBUM_ARTIST=Various Artists":"ALBUM ARTIST=Various Artists","LYRICS=Test line","REPLAYGAIN_TRACK_GAIN=-4 dB");Files.write(f.toPath(),ogg);
                 check(PrefixTags.scan(f,ogg.length-1).state.equals("NEED"),"incomplete comment");
                 r=PrefixTags.scan(f,ogg.length);
                 check(r.state.equals("READY")&&r.title.equals("Ogg")&&r.lyrics.state.equals("PRESENT"),"Ogg metadata");
                 check(r.gain.track==-4,"Ogg ReplayGain");
+                check(r.albumArtist.equals("Various Artists"),"Ogg album artist aliases");
             }
             Files.write(f.toPath(),utf("ID3abc"));
             check(PrefixTags.scan(f,6).state.equals("NEED"),"ID3 header needs more");
@@ -101,6 +104,7 @@ public final class PrefixTagsTest {
             r=PrefixTags.scan(f,id3.length);
             check(r.state.equals("READY")&&r.title.equals("El más")&&r.album.equals("Album"),"ID3v2 metadata");
             check(java.util.Arrays.equals(r.art,new byte[]{1,2,3}),"ID3 artwork");
+            check(r.albumArtist.equals("Various Artists"),"ID3 TPE2 album artist");
             check(r.gain.track==-7.5,"ID3 user-defined ReplayGain");
             check(r.lyrics.state.equals("UNKNOWN"),"ID3 trailer not verified");
             check(TextRepair.clean("El mÃ¡s sucio de los nombres").equals("El más sucio de los nombres"),"mojibake repair");

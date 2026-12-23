@@ -66,7 +66,7 @@ class MainActivity:ComponentActivity(){
     override fun onCreate(state:Bundle?){super.onCreate(state);root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),dp(8),dp(10),dp(8))};setContentView(root)
         header=line();root.addView(header);header.addView(text("Replay",28f).apply{setTextColor(Color.rgb(64,219,129));setTypeface(null,1)},LinearLayout.LayoutParams(0,-2,1f));header.addView(button("DBG"){Diagnostics.menu(this){controller}});header.addView(button("Updates"){updater.menu()})
         status=text("",12f);root.addView(status);body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
-        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
+        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0);ui.albumsByTitle=Library.prefs().getBoolean("albumsByTitle",false)
         Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener);PersonalStore.observe(personalListener)
         connectPlayback()
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
@@ -191,7 +191,7 @@ class MainActivity:ComponentActivity(){
                     if(!isDestroyed&&generation==loadGeneration&&screen=="library"&&account==readyAccount){
                         val selectionChanged=ui.sources.map{it.key}.toSet()!=selected
                         catalog=grouped;ui.sources=sources;ui.tracks=grouped.tracks;ui.personal=grouped.project(PersonalStore.current(account));tracksByKey=result.associateBy{it.key};ui.aliases=result.associate{it.key to grouped.representative(it.key)};ui.recordingIds=grouped.tracks.associate{it.key to grouped.canonical(it.key)};ui.variantCounts=grouped.variantCounts;ui.quality=if(grouped.saver)"Data saver" else "High quality";ui.loaded=true;ui.artRevision++;Diagnostics.recordings(grouped.summary())
-                        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0)
+                        ui.theme=prefs.getString("uiTheme","system")?:"system";ui.dynamic=prefs.getBoolean("uiDynamic",false);ui.songSort=Library.prefs().getInt("songSort",0);ui.albumsByTitle=Library.prefs().getBoolean("albumsByTitle",false)
                         val dbg=getSharedPreferences("diagnostics",Context.MODE_PRIVATE).getBoolean("enabled",false)
                         if(dbg!=Diagnostics.enabled)Diagnostics.toggle(this,dbg)
                         if(selectionChanged){
@@ -350,6 +350,7 @@ class MainActivity:ComponentActivity(){
         override fun adjustLyrics(key:String,delta:Long,reset:Boolean)=Lyrics.setOffset(key,delta,reset)
         override fun trackOptions(track:Track,playlist:String?)=trackMenu(track,playlist)
         override fun playlistOptions(id:String?)=playlistMenu(id)
+        override fun groupAlbumsByTitle(enabled:Boolean){ui.albumsByTitle=enabled;Library.prefs().edit().putBoolean("albumsByTitle",enabled).apply()}
         override fun sortSongs(sort:Int){ui.songSort=sort;Library.prefs().edit().putInt("songSort",sort).apply()}
         override fun theme(mode:String,dynamic:Boolean){ui.theme=mode;ui.dynamic=dynamic;prefs.edit().putString("uiTheme",mode).putBoolean("uiDynamic",dynamic).apply()}
     }

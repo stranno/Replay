@@ -280,13 +280,13 @@ internal object MetadataExtractor {
         // Gain values from complete frames/comments are safe before artwork arrives.
         if(result.gain.present()&&Library.gain(t)==null)Library.putGain(t,result.gain)
         fun changed(value:String,old:String)=value.isNotBlank()&&value!=old
-        if(!changed(result.title,fresh.title)&&!changed(result.artist,fresh.artist)&&!changed(result.album,fresh.album)&&!changed(result.genre,fresh.genre)&&(result.duration<=0||result.duration==fresh.duration))return false
-        Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
+        if(!changed(result.title,fresh.title)&&!changed(result.artist,fresh.artist)&&!changed(result.album,fresh.album)&&!changed(result.albumArtist,fresh.albumArtist)&&!changed(result.genre,fresh.genre)&&(result.duration<=0||result.duration==fresh.duration))return false
+        Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre,result.albumArtist)
         return true
     }
     fun prefix(t:Track,result:PrefixTags.Result,notify:Boolean=true){
         if(t.account!=Telegram.accountId||Library.track(t.key)?.unique!=t.unique)return
-        Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre)
+        Library.updateTags(t,result.title,result.artist,result.album,result.duration,null,result.genre,result.albumArtist)
         Library.putGain(t,result.gain)
         result.art?.let{runCatching{ArtCache.store(t,it)}}
         val fresh=Library.track(t.key)
@@ -304,7 +304,7 @@ internal object MetadataExtractor {
         return try{
             r.setDataSource(path)
             fun tag(value:String?,key:Int)=value?.takeIf{it.isNotBlank()}?:r.extractMetadata(key)
-            Library.updateTags(t,tag(native?.title,MediaMetadataRetriever.METADATA_KEY_TITLE),tag(native?.artist,MediaMetadataRetriever.METADATA_KEY_ARTIST),tag(native?.album,MediaMetadataRetriever.METADATA_KEY_ALBUM),native?.duration?.takeIf{it>0}?:((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null,tag(native?.genre,MediaMetadataRetriever.METADATA_KEY_GENRE))
+            Library.updateTags(t,tag(native?.title,MediaMetadataRetriever.METADATA_KEY_TITLE),tag(native?.artist,MediaMetadataRetriever.METADATA_KEY_ARTIST),tag(native?.album,MediaMetadataRetriever.METADATA_KEY_ALBUM),native?.duration?.takeIf{it>0}?:((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)/1000).toInt(),null,tag(native?.genre,MediaMetadataRetriever.METADATA_KEY_GENRE),tag(native?.albumArtist,MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST))
             if(native?.art==null)r.embeddedPicture?.let{art->runCatching{ArtCache.store(t,art)}}
             true
         }catch(_:Exception){native!=null}

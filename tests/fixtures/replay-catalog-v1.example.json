@@ -21,6 +21,7 @@
       "tags": {
         "title": "Example song",
         "artist": "Example artist",
+        "album_artist": "Various artists",
         "album": "Example album",
         "genre": "Rock",
         "replaygain_track_gain": "-5.0 dB",
@@ -42,6 +43,7 @@
       "tags": {
         "title": "Example song",
         "artist": "Example artist",
+        "album_artist": "Various artists",
         "album": "Example album",
         "genre": "Rock",
         "replaygain_track_gain": "-5.0 dB",

@@ -30,7 +30,7 @@ class CatalogProtocolTest(unittest.TestCase):
         for sql in creates:
             if "catalog_" in sql:continue
             if sql.startswith("CREATE TABLE tracks"):
-                sql=sql.replace(", recordingId TEXT DEFAULT '', recordingDuration INTEGER DEFAULT 0, catalogBitrate INTEGER DEFAULT 0","")
+                sql=sql.replace(", recordingId TEXT DEFAULT '', recordingDuration INTEGER DEFAULT 0, catalogBitrate INTEGER DEFAULT 0, albumArtist TEXT NOT NULL DEFAULT ''","")
             db.execute(sql)
         db.execute("INSERT INTO tracks(account,chat,message,topic,title,uniqueId) VALUES(1,2,3,4,'Old','unique')")
         for sql in re.findall(r'db\.execSQL\("(ALTER TABLE tracks ADD COLUMN (?:recordingId|recordingDuration|catalogBitrate)[^"]+)"\)',LIB):
@@ -39,6 +39,32 @@ class CatalogProtocolTest(unittest.TestCase):
             if "catalog_" in sql:db.execute(sql)
         self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(tracks)")][-4:],["genre","recordingId","recordingDuration","catalogBitrate"])
         self.assertEqual(db.execute("SELECT title,uniqueId,recordingId,recordingDuration FROM tracks").fetchone(),("Old","unique","",0))
+
+    def test_v7_album_artist_migration_and_native_collisions(self):
+        import json
+        db=sqlite3.connect(":memory:")
+        for sql in re.findall(r'db\.execSQL\("(CREATE [^"]+)"\)',LIB):
+            db.execute(sql.replace(", albumArtist TEXT NOT NULL DEFAULT ''","") if sql.startswith("CREATE TABLE tracks") else sql)
+        for msg,artist,album,topic in [(1,"A","OST",3),(2,"B","OST",3),(3,"A","Regular",3),(4,"C","OST",4),(5,"D","OST",3),(6,"E","OST",3)]:
+            db.execute("INSERT INTO tracks(account,chat,topic,message,uniqueId,title,artist,album) VALUES(1,2,?,?,?,'Song',?,?)",(topic,msg,str(msg),artist,album))
+            db.execute("INSERT INTO metadata_status VALUES(1,2,?,?,'READY',0)",(msg,str(msg)))
+        # Only an exact current physical identity can supply the migrated credit.
+        for msg,uid,tag in [(5,"5","Various Artists"),(6,"old","Stale Artist")]:
+            db.execute("INSERT INTO catalog_entries VALUES(1,2,?,?,100,'digest',?,'123','flac',44100,2,1,1)",(msg,uid,json.dumps({"album_artist":tag})))
+        db.execute(re.search(r'ALTER TABLE tracks ADD COLUMN albumArtist[^"]+',LIB).group())
+        projection=re.search(r'SELECT t.rowid,c.tags FROM tracks t JOIN catalog_entries c ON [^"]+',LIB).group()
+        for rowid,tags in db.execute(projection).fetchall():
+            db.execute("UPDATE tracks SET albumArtist=? WHERE rowid=?",(json.loads(tags)["album_artist"],rowid))
+        reset=re.search(r"""DELETE FROM metadata_status WHERE state='READY' AND EXISTS [^"]+""",LIB).group()
+        db.execute(reset)
+        self.assertEqual(db.execute("SELECT message,albumArtist FROM tracks ORDER BY message").fetchall(),[(1,""),(2,""),(3,""),(4,""),(5,"Various Artists"),(6,"")])
+        self.assertEqual(db.execute("SELECT message FROM metadata_status ORDER BY message").fetchall(),[(3,),(4,),(5,)])
+        self.assertEqual(db.execute("SELECT count(*) FROM catalog_entries").fetchone()[0],2)
+        self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0],6)
+        self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(tracks)")][-2:],["catalogBitrate","albumArtist"])
+        self.assertIn('add("albumArtist",albumArtist,"album_artist")',LIB)
+        self.assertIn('e.tags["album_artist"]',LIB)
+        self.assertIn('c.getString(20)=="PARTIAL"',LIB)
 
     def test_catalog_doc_cursor_and_metadata_transaction(self):
         db=sqlite3.connect(":memory:")

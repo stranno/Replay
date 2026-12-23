@@ -14,18 +14,18 @@ public final class PrefixTags {
     public static final class Result {
         public final String state; // READY, NEED, FALLBACK
         public final long needed;
-        public final String title, artist, album, genre;
+        public final String title, artist, album, albumArtist, genre;
         public final int duration;
         public final byte[] art;
         public final EmbeddedLyrics.Result lyrics;
         public final AudioDsp.Gain gain;
         Result(String state,long needed,Tags t) {
             this.state=state;this.needed=needed;title=t.title;artist=t.artist;album=t.album;
-            genre=t.genre;duration=t.duration;art=t.art;lyrics=t.lyrics.result();gain=t.gain.result();
+            albumArtist=t.albumArtist;genre=t.genre;duration=t.duration;art=t.art;lyrics=t.lyrics.result();gain=t.gain.result();
         }
     }
     private static final class Tags {
-        String title="",artist="",album="",genre="";
+        String title="",artist="",album="",albumArtist="",genre="";
         int duration;
         byte[] art;
         final EmbeddedLyrics.Found lyrics=new EmbeddedLyrics.Found();
@@ -137,7 +137,7 @@ public final class PrefixTags {
             if(size>declared-p)throw new IOException("Invalid ID3 frame size");
             if(size>data.length-p)throw new Need(10L+p+size);
             int n=(int)size;
-            boolean text=id.equals("TIT2")||id.equals("TT2")||id.equals("TPE1")||id.equals("TP1")||id.equals("TALB")||id.equals("TAL")||id.equals("TCON")||id.equals("TCO");
+            boolean text=id.equals("TIT2")||id.equals("TT2")||id.equals("TPE1")||id.equals("TP1")||id.equals("TPE2")||id.equals("TP2")||id.equals("TALB")||id.equals("TAL")||id.equals("TCON")||id.equals("TCO");
             boolean art=id.equals("APIC")||id.equals("PIC");
             boolean user=id.equals("TXXX")||id.equals("TXX");
             if((text||art||user)&&n>0){
@@ -150,6 +150,7 @@ public final class PrefixTags {
                         if(valueStart<frame.length){
                             String key=new String(frame,1,end-1,charset(e)).replace("\uFEFF","").trim();
                             String value=new String(frame,valueStart,frame.length-valueStart,charset(e)).replace("\uFEFF","").replace("\u0000","").trim();
+                            if(albumArtistKey(key)&&t.albumArtist.isEmpty())t.albumArtist=TextRepair.clean(value.length()>512?value.substring(0,512):value);
                             t.gain.add(key,value);
                         }
                     }
@@ -157,6 +158,7 @@ public final class PrefixTags {
                     String value=text(frame);
                     if(id.equals("TIT2")||id.equals("TT2"))t.title=value;
                     else if(id.equals("TPE1")||id.equals("TP1"))t.artist=value;
+                    else if(id.equals("TPE2")||id.equals("TP2"))t.albumArtist=value;
                     else if(id.equals("TALB")||id.equals("TAL"))t.album=value;
                     else t.genre=value;
                 }else if(t.art==null&&frame.length>=6){
@@ -235,6 +237,10 @@ public final class PrefixTags {
             throw more;
         }
     }
+    private static boolean albumArtistKey(String key){
+        String k=key.trim().toUpperCase(Locale.ROOT);
+        return k.equals("ALBUMARTIST")||k.equals("ALBUM ARTIST")||k.equals("ALBUM_ARTIST");
+    }
     private static void comments(byte[] b,int at,Tags t,boolean vorbis)throws IOException{
         int pos=at;long vendor=little(b,pos);pos+=4;
         if(vendor>b.length-pos)throw new IOException("Vendor");pos+=(int)vendor;
@@ -256,6 +262,7 @@ public final class PrefixTags {
                     if(key.equals("TITLE")&&t.title.isEmpty())t.title=v;
                     if(key.equals("ARTIST")&&t.artist.isEmpty())t.artist=v;
                     if(key.equals("ALBUM")&&t.album.isEmpty())t.album=v;
+                    if(albumArtistKey(key)&&t.albumArtist.isEmpty())t.albumArtist=v;
                     if(key.equals("GENRE")&&t.genre.isEmpty())t.genre=v;
                     t.gain.add(key,v);
                 }

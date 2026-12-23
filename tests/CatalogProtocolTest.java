@@ -38,6 +38,7 @@ public class CatalogProtocolTest {
             check(a.message==100L<<20&&b.message==101L<<20,"MTProto message mapping");
             check(CatalogWire.chatId(h.chat)==-1001234567890L,"MTProto channel mapping");
             check(a.recording.equals(b.recording)&&a.durationMs==180000&&b.bitrate==128000,"Producer fixture");
+            check(a.tags.get("album_artist").equals("Various artists"),"Album artist retained by catalog");
             check(a.gain().track==-5.0&&a.gain().trackPeak==0.92,"Finite ReplayGain imported");
             check(a.complete&&a.backgroundReady&&!a.tags.containsKey("lyrics"),"Core metadata ready; missing embedded lyrics remain unknown");
             var explicitA=variant(a,"1/chat/42",a.recording,"FLAC",180000);

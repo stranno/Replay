@@ -89,6 +89,7 @@ internal class ReplayUiState {
     var quality by mutableStateOf("High quality")
     var personal by mutableStateOf(PersonalView())
     var songSort by mutableIntStateOf(0)
+    var albumsByTitle by mutableStateOf(false)
     var sources by mutableStateOf(emptyList<Source>())
     var loaded by mutableStateOf(false)
     var status by mutableStateOf("")
@@ -129,6 +130,7 @@ internal interface ReplayActions {
     fun adjustLyrics(key:String,delta:Long,reset:Boolean=false)
     fun trackOptions(track:Track,playlist:String?)
     fun playlistOptions(id:String?)
+    fun groupAlbumsByTitle(enabled:Boolean)
     fun sortSongs(sort:Int)
     fun theme(mode:String,dynamic:Boolean)
 }
@@ -177,13 +179,13 @@ private val selectionSaver=listSaver<BrowseSelection?,String>(
     restore={if(it.size==3)BrowseSelection(it[0],it[1],it[2])else null}
 )
 private data class MusicGroup(val selection:BrowseSelection,val tracks:List<Track>)
-private fun albumKey(t:Track)=t.artist.trim().lowercase(Locale.ROOT)+"\u0000"+t.album.trim().lowercase(Locale.ROOT)
 private fun genres(t:Track)=t.genre.split(';').map{it.trim()}.filter{it.isNotBlank()}
 private fun matches(t:Track,s:BrowseSelection?,personal:PersonalView=PersonalView())=when(s?.kind){
     "source" -> t.chat.toString()==s.value
     "topic" -> "${t.chat}/${t.topic}"==s.value
     "artist" -> t.artist.trim().lowercase(Locale.ROOT)==s.value
-    "album" -> albumKey(t)==s.value
+    "album" -> t.albumKey==s.value
+    "album-title" -> t.albumTitleKey==s.value
     "genre" -> genres(t).any{it.lowercase(Locale.ROOT)==s.value}
     "favorites" -> t.key in personal.favorites
     "recent","most" -> t.key in personal.stats
@@ -193,7 +195,7 @@ private fun matches(t:Track,s:BrowseSelection?,personal:PersonalView=PersonalVie
 }
 private fun groups(tracks:List<Track>,kind:String,sources:Map<Long,String>):List<MusicGroup> {
     val result=when(kind){
-        "album" -> tracks.filter{it.album.isNotBlank()}.groupBy(::albumKey).map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().album),rows)}
+        "album","album-title" -> tracks.filter{it.album.isNotBlank()}.groupBy{if(kind=="album-title")it.albumTitleKey else it.albumKey}.map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().album),rows)}
         "artist" -> tracks.filter{it.artist.isNotBlank()}.groupBy{it.artist.trim().lowercase(Locale.ROOT)}.map{(key,rows)->MusicGroup(BrowseSelection(kind,key,rows.first().artist),rows)}
         "genre" -> tracks.flatMap{t->genres(t).map{it to t}}.groupBy{it.first.lowercase(Locale.ROOT)}.map{(key,entries)->MusicGroup(BrowseSelection(kind,key,entries.first().first),entries.map{it.second}.distinctBy{it.key})}
         else -> tracks.groupBy{"${it.chat}/${it.topic}"}.map{(key,rows)->
@@ -262,7 +264,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
         val personal=state.personal
         val filtered=remember(tracks,detail,query,sort,personal){
             val words=query.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
-            val rows=tracks.filter{t->matches(t,detail,personal)&&words.all{q->listOf(t.title,t.artist,t.album,t.name,t.genre).any{it.contains(q,ignoreCase=true)}}}
+            val rows=tracks.filter{t->matches(t,detail,personal)&&words.all{q->listOf(t.title,t.artist,t.album,t.albumArtist,t.name,t.genre).any{it.contains(q,ignoreCase=true)}}}
             when{
                 detail?.kind=="recent" -> rows.sortedByDescending{personal.stats[it.key]?.lastPlayed?:0}
                 detail?.kind=="most" -> rows.sortedWith(compareByDescending<Track>{personal.stats[it.key]?.count?:0}.thenByDescending{personal.stats[it.key]?.lastPlayed?:0})
@@ -361,10 +363,13 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                                     tab=="Songs" -> TrackScreen(filtered,query,{query=it},sort,{sort=it;actions.sortSongs(it)},state,actions)
                                     tab=="Sources" -> SourcesScreen(state,onManage={actions.openSources()},onOpen={open(it)})
                                     tab=="Collections" -> {
-                                        val musicGroups=remember(tracks,collection,sourceNames){groups(tracks,collection,sourceNames)}
+                                        val musicGroups=remember(tracks,collection,sourceNames,state.albumsByTitle){groups(tracks,if(collection=="album"&&state.albumsByTitle)"album-title" else collection,sourceNames)}
                                         Column(Modifier.fillMaxSize()){
                                             LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                                 items(listOf("album" to "Albums","artist" to "Artists","genre" to "Genres","topic" to "Topics")){(id,label)->FilterChip(selected=collection==id,onClick={collection=id},label={Text(label,maxLines=1,overflow=TextOverflow.Ellipsis)})}
+                                            }
+                                            if(collection=="album")TextButton(onClick={actions.groupAlbumsByTitle(!state.albumsByTitle)},modifier=Modifier.padding(horizontal=12.dp)){
+                                                Text(if(state.albumsByTitle)"Grouping: album title (within source)" else "Grouping: album artist + title")
                                             }
                                             if(musicGroups.isEmpty())EmptyLibrary("No indexed ${if(collection=="album")"albums" else "collections"}","Album and artist tags appear as the metadata index progresses. Open Sync for progress and network settings.")
                                             else CollectionGrid(musicGroups,state.artRevision,{open(it)})
@@ -502,7 +507,7 @@ private fun EmptyLibrary(title:String,description:String,button:String?=null,act
 }
 @Composable
 private fun HomeScreen(state:ReplayUiState,names:Map<Long,String>,onSongs:()->Unit,onSources:()->Unit,onOpen:(BrowseSelection)->Unit,actions:ReplayActions){
-    val albums=remember(state.tracks,names){groups(state.tracks,"album",names)}
+    val albums=remember(state.tracks,names,state.albumsByTitle){groups(state.tracks,if(state.albumsByTitle)"album-title" else "album",names)}
     val topics=remember(state.tracks,names){groups(state.tracks,"topic",names)}
     val counts=remember(state.tracks){buildMap<SourceKey,Int>{for(track in state.tracks){for(key in listOf(SourceKey(track.chat),SourceKey(track.chat,track.topic)))put(key,(get(key)?:0)+1)}}}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -586,7 +591,11 @@ private fun GroupTile(group:MusicGroup,revision:Int,modifier:Modifier=Modifier,o
     Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick=onClick)){
         Cover(group.tracks.firstOrNull(),revision,Modifier.fillMaxWidth().aspectRatio(1f),large=false,fallbackKey=group.selection.title)
         Text(group.selection.title,Modifier.padding(top=6.dp,start=3.dp,end=3.dp),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-        Text(if(group.selection.kind=="album")"${group.tracks.first().artist.ifBlank{"Unknown artist"}} · ${group.tracks.size} tracks" else "${group.tracks.size} tracks",Modifier.padding(start=3.dp,bottom=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
+        val albumCredit=if(group.selection.kind in listOf("album","album-title")){
+            val credits=group.tracks.map{it.albumCredit}.filter{it.isNotBlank()}.distinctBy{it.lowercase(Locale.ROOT)}
+            when(credits.size){0->"Unknown artist";1->credits[0];else->"Various artists"}+" · "
+        }else ""
+        Text("$albumCredit${group.tracks.size} tracks",Modifier.padding(start=3.dp,bottom=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
     }
 }
 @Composable
@@ -845,7 +854,7 @@ private fun TabletopBrowse(state:ReplayUiState,actions:ReplayActions,library:Boo
     val rows=remember(tracks,search,library){
         if(!library)return@remember emptyList<Track>()
         val words=search.trim().split(Regex("\\s+")).filter{it.isNotBlank()}
-        if(words.isEmpty())tracks else tracks.filter{t->words.all{q->listOf(t.title,t.artist,t.album,t.name).any{it.contains(q,ignoreCase=true)}}}
+        if(words.isEmpty())tracks else tracks.filter{t->words.all{q->listOf(t.title,t.artist,t.album,t.albumArtist,t.name).any{it.contains(q,ignoreCase=true)}}}
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){

@@ -34,6 +34,8 @@ class LyricsTest(unittest.TestCase):
                                      str(ROOT/"tests/AudioDspTest.java"),
                                      str(ROOT/"tests/SmartShuffleTest.java"),
                                      str(ROOT/"tests/QualityVariantsTest.java"),
+                                     str(ROOT/"app/src/main/java/replay/app/AlbumIdentity.java"),
+                                     str(ROOT/"tests/AlbumIdentityTest.java"),
                                      str(ROOT/"tests/LyricBatchIndexTest.java"),
                                      str(ROOT/"tests/PrefixTagsTest.java"),
                                      str(ROOT/"app/src/main/java/replay/app/SyncPolicy.java"),
@@ -56,6 +58,7 @@ class LyricsTest(unittest.TestCase):
             subprocess.run(["java","-cp",output,"replay.app.LyricBatchIndexTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.MetadataPolicyTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.QualityVariantsTest"],check=True)
+            subprocess.run(["java","-cp",output,"replay.app.AlbumIdentityTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.AudioDspTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.SmartShuffleTest"],check=True)
             subprocess.run(["java","-cp",output,"replay.app.SyncPolicyTest"],check=True)

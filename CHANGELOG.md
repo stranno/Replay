@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3
+- Index album artist independently of the track performer from Enricher, FLAC/Vorbis/Opus, ID3 and complete-file extraction. Group and label albums by album artist plus title, falling back to track artist when absent. Publish explicit credits in media metadata and use the album identity for artwork fallback.
+- Offer optional title-only album grouping within the same source/topic for inconsistently tagged compilations. Preserve artist collections and track performers.
+- Migrate existing verified catalog tags locally, revisiting only native albums already split across performers within a source under the existing bounded metadata policy. Preserve audio, account sync and personal history. Add host regression tests.
+
 ## 0.6.2
 - Recover legacy quality variants alongside explicit Enricher recording IDs when the scoped text and duration match is unambiguous. Never bridge distinct explicit IDs or exceed the two-second group span.
 - Avoid metadata-only audio transfers for catalog entries with title, artist, duration and complete artwork merely because album or genre is missing. Keep these fields unknown and eligible for normal playback/prefetch extraction; preserve the native fallback for incomplete essential metadata.
