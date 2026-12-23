@@ -34,4 +34,16 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64 universal; do
     [[ "$actual" == "$expected" ]] || exit 1
     echo "- $abi: $actual" >> "$GITHUB_STEP_SUMMARY"
 done
+if [[ -n "${2:-}" ]]; then
+    apk="$2"
+    [[ -f "$apk" ]] || { echo "::error::Missing watch APK"; exit 1; }
+    actual=$(fingerprint "$apk") || actual=unverified
+    if [[ "$actual" != "$expected" ]]; then
+        "$apksigner" sign --ks "$REPLAY_SIGNING_PATH" --ks-key-alias "$REPLAY_KEY_ALIAS" --ks-pass env:REPLAY_KEYSTORE_PASSWORD --key-pass env:REPLAY_KEY_PASSWORD --v4-signing-enabled false --out "$apk.resigned" "$apk"
+        [[ "$(fingerprint "$apk.resigned")" == "$expected" ]]
+        mv "$apk.resigned" "$apk"
+        rm -f "$apk.idsig"
+    fi
+    echo "- Wear OS: $(fingerprint "$apk")" >> "$GITHUB_STEP_SUMMARY"
+fi
 echo "REPLAY_VERIFIED_CERT_SHA256=$expected" >> "$GITHUB_ENV"

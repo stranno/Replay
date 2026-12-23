@@ -9,12 +9,13 @@ android {
     namespace = "replay.app"
     compileSdk = 36
     buildFeatures { buildConfig = true; compose = true }
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/wear"))
     defaultConfig {
         applicationId = "replay.app"
         minSdk = 26
         targetSdk = 34
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.6.3"
+        versionName = "0.7.0"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("int", "TELEGRAM_API_ID", (apiId.toIntOrNull() ?: 0).toString())
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$apiHash\"")
@@ -32,6 +33,7 @@ android {
 }
 dependencies {
     implementation("androidx.core:core:1.13.1")
+    implementation("com.google.android.gms:play-services-wearable:19.0.0")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.window:window:1.4.0")
     implementation("androidx.compose.ui:ui:1.8.2")

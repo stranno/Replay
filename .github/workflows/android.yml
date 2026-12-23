@@ -55,7 +55,7 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/replay-signing.jks"
             echo "REPLAY_SIGNING_PATH=$RUNNER_TEMP/replay-signing.jks" >> "$GITHUB_ENV"
           fi
-      - run: gradle --no-daemon :app:assembleDebug
+      - run: gradle --no-daemon :app:assembleDebug :wear:assembleDebug
         env:
           REPLAY_API_ID: ${{ secrets.REPLAY_API_ID }}
           REPLAY_API_HASH: ${{ secrets.REPLAY_API_HASH }}
@@ -69,17 +69,32 @@ jobs:
           REPLAY_KEY_ALIAS: ${{ secrets.REPLAY_KEY_ALIAS }}
           REPLAY_KEY_PASSWORD: ${{ secrets.REPLAY_KEY_PASSWORD }}
           EXPECTED_CERT: ${{ vars.REPLAY_SIGNING_CERT_SHA256 }}
-        run: bash .github/scripts/verify_signing.sh app/build/outputs/apk/debug
+        run: bash .github/scripts/verify_signing.sh app/build/outputs/apk/debug wear/build/outputs/apk/debug/wear-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: replay-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Verify identical phone and watch identity
+        run: |
+          set -euo pipefail
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          fingerprint() { "$signer" verify --print-certs "$1" | awk '/^Signer #[0-9]+ certificate SHA-256 digest: / { print tolower($NF); n++ } END { if (n != 1) exit 1 }'; }
+          phone=$(fingerprint app/build/outputs/apk/debug/app-universal-debug.apk)
+          watch=$(fingerprint wear/build/outputs/apk/debug/wear-debug.apk)
+          [[ "$phone" =~ ^[0-9a-f]{64}$ && "$phone" == "$watch" ]]
+          cp wear/build/outputs/apk/debug/wear-debug.apk replay-watch.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-watch-apk
+          path: replay-watch.apk
           if-no-files-found: error
       - name: Prepare update assets
         if: github.ref_name == github.event.repository.default_branch && vars.REPLAY_PUBLISH_NIGHTLY == 'true'
         run: |
           test -n "${REPLAY_VERIFIED_CERT_SHA256:-}" || { echo 'APK signing has not been verified'; exit 1; }
           python3 .github/scripts/update_manifest.py app/build/outputs/apk/debug update-assets
+          cp replay-watch.apk update-assets/replay-watch.apk
       - uses: actions/upload-artifact@v4
         if: github.ref_name == github.event.repository.default_branch && vars.REPLAY_PUBLISH_NIGHTLY == 'true'
         with:

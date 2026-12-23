@@ -576,6 +576,7 @@ class PlaybackService:MediaLibraryService(){
         fun clearCaches(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean =
             active?.startCacheClear(audio,metadata,done)?:false
         internal fun advanced():AdvancedPlayback?=active?.advancedPlayback
+        internal fun watchPlayer():Player?=active?.takeUnless{it.destroyed}?.player
         fun accountSyncIdle():Boolean=active==null||Downloads.metadataIdle()
         fun audioDebug():String=active?.advancedPlayback?.debug()?:"DSP: unavailable"
         fun resetAudioDiagnostics(){active?.advancedPlayback?.reset()}
@@ -665,6 +666,7 @@ class PlaybackService:MediaLibraryService(){
             override fun onMediaItemTransition(mediaItem:MediaItem?,reason:Int){if(!destroyed){ledger.onTransition(reason);advancedPlayback.transition(reason)}}
             override fun onEvents(player:Player,events:Player.Events){
                 if(destroyed)return
+                WatchPhone.playerChanged()
                 if(Downloads.isClearing){
                     if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
                     return
@@ -679,6 +681,7 @@ class PlaybackService:MediaLibraryService(){
             }
         })
         active=this
+        WatchPhone.playerChanged()
         handler.post(tick)
     }
     private fun startCacheClear(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean {
@@ -876,6 +879,7 @@ class PlaybackService:MediaLibraryService(){
         handler.removeCallbacksAndMessages(null)
         if(active===this){
             active=null
+            WatchPhone.playerChanged()
             Downloads.setMetadataIdle(false)
             Downloads.setPrefetchAllowed(false)
             Lyrics.safety(null,false,false)

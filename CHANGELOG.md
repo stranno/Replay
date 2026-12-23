@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+- Add Replay Watch, a lightweight native Wear OS companion with phone transport, artwork, interpolated progress, favorites, volume and rotary input. Browse the current queue and selected local library in bounded pages, including playlists, sources, recent tracks and favorites. Start playback through the existing phone service; resume recent tracks and retain podcast positions.
+- Use versioned, bounded, authenticated Wear Data Layer messages. Subscribe only while the watch application is visible, expire abandoned subscriptions, and avoid audio or metadata transfers from the watch. Add a quick-launch tile, watch-face shortcut complication and communication/CPU/PSS diagnostics.
+- Build a separately installable Wear APK with the same package identity and certificate. Verify both signers in CI; keep the existing phone-only update manifest.
+
 ## 0.6.3
 - Index album artist independently of the track performer from Enricher, FLAC/Vorbis/Opus, ID3 and complete-file extraction. Group and label albums by album artist plus title, falling back to track artist when absent. Publish explicit credits in media metadata and use the album identity for artwork fallback.
 - Offer optional title-only album grouping within the same source/topic for inconsistently tagged compilations. Preserve artist collections and track performers.

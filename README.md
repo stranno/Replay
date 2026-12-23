@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.6.3.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.7.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -330,3 +330,19 @@ resets catalog imports; disable the option before a native-index-only benchmark.
 - Investigate persistent unverified audio cache rows without removing unverified files by hand. Consider DBG wait offsets, available prefixes and startup bytes, and per-track attribution of seek and startup events.
 - Replay Watch: lightweight Wear OS companion controls for the phone session, optional tile and ongoing activity/icon; locally projected playback position and event-based synchronization. A standalone Telegram client on the watch is deferred.
 - Replay Enricher integration follow-up (consumer introduced in 0.6): optionally store an MP3 derivative of lossless sources (Enricher defaults to 128 kbps), supply explicit stable recording identities to complement the existing heuristic High quality / Data saver selection (and potentially automatic Wi-Fi/mobile preference), avoid transcoding lossy originals and duplicate speculative downloads. Keep original files intact. Use versioned Enricher manifests for tags, stable recording IDs, artwork and lyrics when available; retain Replay's own metadata indexer as fallback. Validate real Telegram exports; improve use of retained track/disc and MusicBrainz tags. The first protocol is ReplayCatalogV1.
+
+
+## Replay Watch (Wear OS)
+
+The optional native companion uses the **phone** as the only player. Requires a
+paired Android phone with Replay 0.7 or newer and Google Play services; the
+watch module targets Wear OS 3+ (API 30), including Wear OS 6. The watch uses no
+TDLib, audio decoder, account credentials or music database.
+
+GitHub Actions produces a separate `replay-watch-apk` artifact containing
+`replay-watch.apk`; published nightly builds also include this file. Install the
+phone APK on Android and the watch APK on Wear OS. Both APKs must use the exact
+same signing key and application ID (`replay.app`). The phone updater never
+selects the watch APK.
+
+See [Replay Watch installation and testing](docs/REPLAY-WATCH.md).

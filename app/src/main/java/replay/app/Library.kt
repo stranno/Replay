@@ -13,7 +13,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 class ReplayApp : Application() {
-    override fun onCreate() { super.onCreate(); Library.init(this); Lyrics.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init(); MetadataIndexer.init() }
+    override fun onCreate() { super.onCreate(); Library.init(this); Lyrics.init(this); Diagnostics.init(this); PersonalStore.init(this); PersonalSync.init(this); LiveIndex.init(); MetadataIndexer.init(); WatchPhone.init(this) }
 }
 // -1 denotes the whole chat; zero remains available for legacy General topics.
 const val WHOLE_CHAT = -1L
