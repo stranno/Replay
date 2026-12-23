@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import replay.wire.WatchWire
+import replay.wire.WatchArtwork
 import java.util.Locale
 import kotlin.math.abs
 
@@ -242,17 +243,42 @@ private fun RotaryVolume(r:WatchRemote,content:@Composable (Modifier)->Unit){
         }
     }
 }
+/** One small precomputed image; retain no reference to the original bitmap. */
+private object WatchBackground{
+    private var key=""
+    private var cached:Bitmap?=null
+    fun clear(){key="";cached=null}
+    fun blurred(hash:String,source:Bitmap):Bitmap?{
+        if(hash.isBlank())return null
+        if(key==hash)cached?.let{return it}
+        val edge=WatchWire.ART_BLUR_EDGE
+        val result=runCatching{
+            val scaled=Bitmap.createScaledBitmap(source,edge,edge,true)
+            val pixels=IntArray(edge*edge)
+            try{scaled.getPixels(pixels,0,edge,0,0,edge,edge)}finally{if(scaled!==source)scaled.recycle()}
+            WatchArtwork.blur(pixels,edge)
+            Bitmap.createBitmap(pixels,edge,edge,Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+        key=hash;cached=result
+        return result
+    }
+}
 @Composable
 private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
     val s=r.state
     val context=LocalContext.current
-    val useArtwork=WatchSettings.artwork(context)
+    val artworkMode=WatchSettings.artwork(context)
     val artwork=r.currentArtwork()
-    // Tiny, precomputed low-pass background; no animation, GPU effect or per-frame filtering.
-    val blurred=remember(artwork,useArtwork){if(artwork!=null&&useArtwork){
-        val tiny=Bitmap.createScaledBitmap(artwork,12,12,true)
-        Bitmap.createScaledBitmap(tiny,96,96,true).also{if(tiny!==artwork&&tiny!==it)tiny.recycle()}
-    }else null}
+    // The blurred cache survives the ambient/interactive composition switch.
+    // No continuous blur, extra artwork request, or GPU effect.
+    val background=remember(artwork,artworkMode,s.artKey){
+        if(artworkMode!=WatchSettings.ART_BLURRED)WatchBackground.clear()
+        when(artworkMode){
+            WatchSettings.ART_CLEAR->artwork
+            WatchSettings.ART_BLURRED->artwork?.let{WatchBackground.blurred(s.artKey,it)}
+            else->null
+        }
+    }
     var tick by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(s.received,s.advancing,r.connected){
         tick=SystemClock.elapsedRealtime()
@@ -263,8 +289,8 @@ private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
     RotaryVolume(r){rotary->
         BoxWithConstraints(Modifier.fillMaxSize().then(rotary),contentAlignment=Alignment.Center){
             val compact=maxHeight<210.dp
-            if(blurred!=null&&r.connected&&s.key.isNotBlank()){
-                Image(blurred.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+            if(background!=null&&r.connected&&s.key.isNotBlank()){
+                Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=0.66f)))
             }
             val small=if(compact)38 else 44
@@ -277,7 +303,7 @@ private fun NowScreen(r:WatchRemote,queue:()->Unit,library:()->Unit){
                 }
             }else{
                 Column(Modifier.fillMaxSize().padding(horizontal=10.dp,vertical=if(compact)7.dp else 12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    if(blurred!=null){
+                    if(background!=null){
                         Column(Modifier.fillMaxWidth(0.82f),horizontalAlignment=Alignment.CenterHorizontally){
                             Text(s.title.ifBlank{"Unknown title"},color=fg,fontWeight=FontWeight.Bold,fontSize=if(compact)13.sp else 15.sp,maxLines=2,overflow=TextOverflow.Ellipsis,lineHeight=15.sp,textAlign=TextAlign.Center)
                             Text(s.artist,color=Color(0xFFBCD2CA),fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
@@ -385,12 +411,14 @@ private fun OptionScreen(r:WatchRemote,back:()->Unit){
 private fun WatchSettingsScreen(back:()->Unit){
     val ctx=LocalContext.current
     var aod by remember{mutableIntStateOf(WatchSettings.ambient(ctx))}
-    var artwork by remember{mutableStateOf(WatchSettings.artwork(ctx))}
+    var artwork by remember{mutableIntStateOf(WatchSettings.artwork(ctx))}
     var ongoing by remember{mutableStateOf(WatchSettings.ongoing(ctx))}
     ScalingLazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=18.dp,vertical=24.dp),autoCentering=null,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
         item{Label("Watch settings",mint)}
         item{Pill("AOD: "+listOf("off","playing","while open")[aod]){aod=(aod+1)%3;WatchSettings.setAmbient(ctx,aod)}}
-        item{Pill("Artwork: "+if(artwork)"blurred" else "black"){artwork=!artwork;WatchSettings.setArtwork(ctx,artwork)}}
+        item{Pill("Artwork: "+listOf("black","blurred","clear")[artwork]){
+            artwork=(artwork+1)%3;WatchSettings.setArtwork(ctx,artwork)
+        }}
         item{Pill("Ongoing icon: "+if(ongoing)"on" else "off"){
             ongoing=!ongoing;WatchSettings.setOngoing(ctx,ongoing)
             if(ongoing&&Build.VERSION.SDK_INT>=33&&ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)(ctx as? WatchActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),701)

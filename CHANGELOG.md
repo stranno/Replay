@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2
+- Improve Watch artwork quality using adaptive JPEG encoding at up to 192x192, capped at 12 KiB; retain the existing transport and event-driven updates.
+- Offer clear, moderately blurred or black player backgrounds, retaining the existing thumbnail in black mode and migrating the previous configuration.
+- Cache one small precomputed blur across ambient transitions without new background timers or effects. Keep the existing AOD, controls, tiles and ongoing activity behavior.
+- Correct the Wear OS permission callback signature in the 0.7.1 build fix.
+
 ## 0.7.1
 - Add an optional Wear OS ongoing activity during remote playback and a touch intent back to Replay Watch without creating a competing media session on the watch.
 - Add a low-power ambient player with configurable behavior, blurred artwork, rotary volume feedback and haptics.

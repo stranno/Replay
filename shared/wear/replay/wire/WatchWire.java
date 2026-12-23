@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 public final class WatchWire {
     private WatchWire() {}
     public static final int VERSION = 1, MAX_BYTES = 60 * 1024, MAX_REQUEST = 4096, PAGE = 24;
+    public static final int ART_TARGET = 192, ART_BUDGET = 12 * 1024, ART_BLUR_EDGE = 96;
     public static final long LEASE_MS = 90000, RENEW_MS = 40000, STALE_MS = 95000;
     public static final String REQUEST = "/replay/watch/v1/request", RESPONSE = "/replay/watch/v1/response";
     public static final String PHONE = "replay_phone_v1", WATCH = "replay_watch_surfaces_v1";

@@ -333,11 +333,23 @@ internal object WatchPhone {
             BitmapFactory.decodeFile(file.path,options)
             if(options.outWidth<=0||options.outHeight<=0)return "" to ""
             var sample=1
-            while(maxOf(options.outWidth,options.outHeight)/sample>256)sample*=2
+            while(maxOf(options.outWidth,options.outHeight)/sample>384)sample*=2
             val bmp=BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply{inSampleSize=sample})?:return "" to ""
-            val scaled=Bitmap.createScaledBitmap(bmp,128,128,true)
-            val bytes=try{ByteArrayOutputStream().use{scaled.compress(Bitmap.CompressFormat.JPEG,72,it);it.toByteArray()}}finally{if(scaled!==bmp)scaled.recycle();bmp.recycle()}
-            if(bytes.size>24000||bytes.isEmpty())return "" to ""
+            // Prefer a small but recognizable image. Keep even the worst-case payload below 12 KiB.
+            val bytes=try{
+                var result:ByteArray?=null
+                for((limit,quality) in listOf(WatchWire.ART_TARGET to 78,WatchWire.ART_TARGET to 66,128 to 72,96 to 68)){
+                    val edge=minOf(limit,bmp.width,bmp.height)
+                    val scaled=Bitmap.createScaledBitmap(bmp,edge,edge,true)
+                    val encoded=try{
+                        ByteArrayOutputStream().use{out->
+                            if(scaled.compress(Bitmap.CompressFormat.JPEG,quality,out))out.toByteArray()else ByteArray(0)
+                        }
+                    }finally{if(scaled!==bmp)scaled.recycle()}
+                    if(encoded.size in 1..WatchWire.ART_BUDGET){result=encoded;break}
+                }
+                result
+            }finally{bmp.recycle()}?:return "" to ""
             val hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){ "%02x".format(it.toInt() and 255) }
             hash to Base64.encodeToString(bytes,Base64.NO_WRAP)
         }.getOrDefault("" to "")

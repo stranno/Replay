@@ -80,8 +80,15 @@ internal object WatchSettings {
     private fun prefs(c:Context)=c.getSharedPreferences("watch_ui",Context.MODE_PRIVATE)
     fun ambient(c:Context)=prefs(c).getInt("ambient",1).coerceIn(0,2)
     fun setAmbient(c:Context,v:Int){prefs(c).edit().putInt("ambient",v.coerceIn(0,2)).apply()}
-    fun artwork(c:Context)=prefs(c).getBoolean("artwork",true)
-    fun setArtwork(c:Context,v:Boolean){prefs(c).edit().putBoolean("artwork",v).apply()}
+    const val ART_BLACK=0
+    const val ART_BLURRED=1
+    const val ART_CLEAR=2
+    fun artwork(c:Context):Int{
+        val p=prefs(c)
+        // Preserve the choice made in 0.7.1 (boolean artwork preference).
+        return p.getInt("artwork_mode",if(p.getBoolean("artwork",true))ART_BLURRED else ART_BLACK).coerceIn(ART_BLACK,ART_CLEAR)
+    }
+    fun setArtwork(c:Context,v:Int){prefs(c).edit().putInt("artwork_mode",v.coerceIn(ART_BLACK,ART_CLEAR)).apply()}
     fun ongoing(c:Context)=prefs(c).getBoolean("ongoing",true)
     fun setOngoing(c:Context,v:Boolean){prefs(c).edit().putBoolean("ongoing",v).apply();SurfaceHub.refreshNotification()}
 }

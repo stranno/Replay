@@ -17,6 +17,21 @@ class WatchTests(unittest.TestCase):
             subprocess.run(compiler+["-d",dest,str(ROOT/"shared/wear/replay/wire/WatchWire.java"),str(ROOT/"tests/WatchWireTest.java")],check=True)
             subprocess.run(["java","-cp",dest,"WatchWireTest"],check=True)
 
+    @unittest.skipUnless(shutil.which("java"),"JDK required")
+    def test_artwork(self):
+        compiler=["javac"] if shutil.which("javac") else ["java","-m","jdk.compiler/com.sun.tools.javac.Main"]
+        with tempfile.TemporaryDirectory() as dest:
+            subprocess.run(compiler+["-d",dest,str(ROOT/"shared/wear/replay/wire/WatchWire.java"),str(ROOT/"shared/wear/replay/wire/WatchArtwork.java"),str(ROOT/"tests/WatchArtworkTest.java")],check=True)
+            subprocess.run(["java","-cp",dest,"WatchArtworkTest"],check=True)
+        phone=(ROOT/"app/src/main/java/replay/app/WatchPhone.kt").read_text()
+        activity=(ROOT/"wear/src/main/java/replay/watch/WatchActivity.kt").read_text()
+        hub=(ROOT/"wear/src/main/java/replay/watch/SurfaceHub.kt").read_text()
+        self.assertIn("encoded.size in 1..WatchWire.ART_BUDGET",phone)
+        self.assertIn("if(key==hash)cached?.let{return it}",activity)
+        self.assertIn("WatchSettings.ART_CLEAR->artwork",activity)
+        self.assertIn('p.getBoolean("artwork",true)',hub)
+        self.assertNotIn("createScaledBitmap(artwork,12,12",activity)
+
     def test_watch_build_identity(self):
         phone=(ROOT/"app/build.gradle.kts").read_text()
         watch=(ROOT/"wear/build.gradle.kts").read_text()

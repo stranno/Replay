@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.7.1.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.7.2.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -346,7 +346,7 @@ same signing key and application ID (`replay.app`). The phone updater never
 selects the watch APK.
 
 The companion offers an optional ongoing activity, low-power ambient view,
-blurred artwork, rotary volume, four tiles and interactive complications.
+clear, blurred or black artwork backgrounds, rotary volume, four tiles and interactive complications.
 The system media session remains on the phone.
 
 See [Replay Watch installation and testing](docs/REPLAY-WATCH.md).

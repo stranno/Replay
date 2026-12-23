@@ -1,8 +1,8 @@
-# Replay Watch — 0.7.1
+# Replay Watch — 0.7.2
 
 ## Installation
 
-Install the matching 0.7.1 phone APK and the separately built `replay-watch.apk`.
+Install the matching 0.7.2 phone APK and the separately built `replay-watch.apk`.
 The two modules have the same application ID (`replay.app`) and must have the
 same signing certificate. A debug APK signed on another machine may not pair
 with a persistently signed phone build. GitHub Actions verifies the two signers;
@@ -43,7 +43,7 @@ the Replay tiles and compatible complications using the watch face editor.
 - Complications: Replay shortcut, play/pause, previous, next, favorite, track
   information/artwork and volume. Available representations depend on the face.
   Volume opens the dedicated volume screen.
-- Watch settings (Library menu): blurred artwork, ongoing activity and ambient
+- Watch settings (Library menu): black, blurred or clear artwork backgrounds, ongoing activity and ambient
   display mode. Rotary volume shows transient radial feedback; rotation on
   lists still scrolls. AOD avoids artwork, animations and continuous UI ticks.
 - An optional silent ongoing notification returns to Replay Watch while the
@@ -70,15 +70,15 @@ briefly and are never automatically retried. The phone expires abandoned leases
 after 90 seconds; visible sessions renew about every 40 seconds.
 
 For a nearby capable watch, the phone publishes two replace-in-place Data Layer
-items for current state and cached 128x128 artwork. State changes and meaningful
+items for current state and cached artwork (up to 192x192, with a 12 KiB JPEG budget). State changes and meaningful
 seeks drive updates, not a continuous progress feed. The watch checks freshness
 and the selected nearby phone and invalidates stale/disconnected snapshots.
-No new Telegram downloads, audio transfer, or Saved Messages documents are used.
+The interactive blur is precomputed at 96x96 and cached across ambient transitions; clear mode reuses the received bitmap. No artwork is rendered in ambient mode. No new Telegram downloads, audio transfer, or Saved Messages documents are used.
 The library uses the existing quality projection and personal store.
 
 ## First physical-device verification
 
-1. Install both signed 0.7.1 APKs, open Replay on the phone, and start a song.
+1. Install both signed 0.7.2 APKs, open Replay on the phone, and start a song.
 2. Open Replay Watch. Confirm title, format, art, timing, transport, seek, volume
    and favorites both ways. Test a podcast and a queue with more than 24 items.
 3. Close the phone UI (not force-stop), play from a source or a playlist on the
@@ -92,7 +92,7 @@ The library uses the existing quality projection and personal store.
 6. With system AOD enabled, lower and raise the wrist during playback. Verify
    the minimal ambient view, restoration of interactive controls, and the
    alternative ambient modes. Watch launcher behavior can vary.
-7. Test rotary volume, the haptic increment, volume complication and both
+7. Test rotary volume, the haptic increment, volume complication and all three
    artwork modes. Check tile and complication slots on the actual watch face.
 8. In Library → DBG, note RTT, messages/bytes, watch PSS and process CPU
    (one core = 100%). Compare with phone DBG. When the watch UI is closed, no
