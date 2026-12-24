@@ -12,6 +12,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.SessionError
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import android.os.Bundle
 import com.google.common.collect.ImmutableList
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -596,6 +599,7 @@ class PlaybackService:MediaLibraryService(){
     private val processor=ReplayAudioProcessor()
     private var lastPersonalSync=0L
     private lateinit var browser:CarBrowser
+    private lateinit var carControls:CarControls
     // Media3 1.6.1 requests a session using an anonymous legacy placeholder
     // during the synchronous platform onBind call, before authenticating the
     // actual browser in its onGetRoot. This flag is confined to the main thread.
@@ -631,11 +635,15 @@ class PlaybackService:MediaLibraryService(){
         player.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),true)
         player.setHandleAudioBecomingNoisy(true);player.setWakeMode(C.WAKE_MODE_LOCAL)
         val intent=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        carControls=CarControls(browser,player,handler){advancedPlayback.settingsChanged()}
         session=MediaLibrarySession.Builder(this,player,object:MediaLibrarySession.Callback{
             override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo):MediaSession.ConnectionResult {
                 CarBrowser.trace("Connected controller: ${controller.packageName}, uid=${controller.uid}, version=${controller.controllerVersion}, trusted=${controller.isTrusted}")
-                if(this@PlaybackService.browser.verifiedAuto(controller))
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                val auto=this@PlaybackService.browser.verifiedAuto(controller)
+                if(auto||session.isMediaNotificationController(controller)){
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(CarControls.sessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)).build()
+                }
                 return super.onConnect(session,controller)
             }
             override fun onGetLibraryRoot(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,params:LibraryParams?):ListenableFuture<LibraryResult<MediaItem>> {
@@ -644,7 +652,8 @@ class PlaybackService:MediaLibraryService(){
                 // A legacy binder is shared infrastructure, NOT authorization
                 // to access the private Telegram-backed music library.
                 if(!allowed)return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
-                return Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(),params))
+                carControls.connected(session,browser)
+                return Futures.immediateFuture(LibraryResult.ofItem(this@PlaybackService.browser.root(params),this@PlaybackService.browser.rootParams()))
             }
             override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                 if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
@@ -654,10 +663,56 @@ class PlaybackService:MediaLibraryService(){
                 if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
                 return this@PlaybackService.browser.getItem(mediaId)
             }
+            override fun onPostConnect(session:MediaSession,controller:MediaSession.ControllerInfo){
+                carControls.connected(session,controller)
+            }
+            override fun onDisconnected(session:MediaSession,controller:MediaSession.ControllerInfo){
+                carControls.disconnected(controller)
+            }
+            override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,customCommand:SessionCommand,args:Bundle):ListenableFuture<SessionResult>{
+                if(customCommand.customAction.startsWith(CarControls.PREFIX))return carControls.command(controller,customCommand)
+                return super.onCustomCommand(session,controller,customCommand,args)
+            }
+            override fun onSearch(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,query:String,params:LibraryParams?):ListenableFuture<LibraryResult<Void>>{
+                if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+                val f=this@PlaybackService.browser.searchItems(query)
+                return Futures.catching(Futures.transform(f,{items->
+                    if(destroyed)return@transform LibraryResult.ofError<Void>(SessionError.ERROR_INVALID_STATE)
+                    session.notifySearchResultChanged(browser,query,items!!.size,params)
+                    LibraryResult.ofVoid()
+                },mainExecutor),Exception::class.java,{LibraryResult.ofError<Void>(SessionError.ERROR_IO)},mainExecutor)
+            }
+            override fun onGetSearchResult(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,query:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>{
+                if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+                if(page<0||pageSize<=0)return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                return Futures.catching(Futures.transform(this@PlaybackService.browser.searchItems(query),{items->
+                    val rows=items.orEmpty()
+                    val from=(page.toLong()*pageSize).coerceAtMost(rows.size.toLong()).toInt()
+                    val end=(from.toLong()+pageSize).coerceAtMost(rows.size.toLong()).toInt()
+                    LibraryResult.ofItemList(rows.subList(from,end),params)
+                },mainExecutor),Exception::class.java,{LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError.ERROR_IO)},mainExecutor)
+            }
+            override fun onSetMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<MediaSession.MediaItemsWithStartPosition>{
+                if(!this@PlaybackService.browser.allowed(controller))return Futures.immediateFailedFuture(SecurityException("Media library access denied"))
+                if(Downloads.isClearing)return Futures.immediateFailedFuture(IllegalStateException("Audio cache cleanup in progress"))
+                if(mediaItems.size==1&&this@PlaybackService.browser.isContextual(mediaItems[0])){
+                    val future=this@PlaybackService.browser.queue(mediaItems[0],startPositionMs)
+                    return Futures.transform(future,{plan->
+                        val p=requireNotNull(plan)
+                        check(!destroyed&&!Downloads.isClearing&&p.account==Telegram.accountId&&Telegram.isReady())
+                        if(p.smart)player.shuffleModeEnabled=false
+                        else p.restoredShuffle?.let{player.shuffleModeEnabled=it}
+                        MediaSession.MediaItemsWithStartPosition(p.items,p.index,p.position)
+                    },mainExecutor)
+                }
+                return super.onSetMediaItems(session,controller,mediaItems,startIndex,startPositionMs)
+            }
             override fun onAddMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>):ListenableFuture<List<MediaItem>> {
                 if(!this@PlaybackService.browser.allowed(controller))return Futures.immediateFailedFuture(SecurityException("Media library access denied"))
                 if(Downloads.isClearing)return Futures.immediateFailedFuture(IllegalStateException("Audio cache cleanup in progress"))
                 if(controller.packageName==CarBrowser.AUTO)CarBrowser.trace("Playback items requested: ${mediaItems.size}")
+                if(this@PlaybackService.browser.verifiedAuto(controller)||mediaItems.any{this@PlaybackService.browser.isContextual(it)})
+                    return this@PlaybackService.browser.addItems(mediaItems)
                 val result=mediaItems.mapNotNull { Library.track(it.mediaId)?.item() }
                 return if(result.size==mediaItems.size)Futures.immediateFuture(result) else Futures.immediateFailedFuture(IllegalArgumentException("Unknown Replay media item"))
             }
@@ -667,6 +722,9 @@ class PlaybackService:MediaLibraryService(){
             override fun onEvents(player:Player,events:Player.Events){
                 if(destroyed)return
                 WatchPhone.playerChanged()
+                if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||
+                    events.contains(Player.EVENT_REPEAT_MODE_CHANGED)||events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED))carControls.changed()
                 if(Downloads.isClearing){
                     if(events.contains(Player.EVENT_TIMELINE_CHANGED)&&player.mediaItemCount>0){player.stop();player.clearMediaItems()}
                     return
@@ -884,7 +942,7 @@ class PlaybackService:MediaLibraryService(){
             Downloads.setPrefetchAllowed(false)
             Lyrics.safety(null,false,false)
         }
-        CarBrowser.trace("Playback session closed");browser.close()
+        CarBrowser.trace("Playback session closed");carControls.close();browser.close()
         // Freeze playback and record the actual position before releasing the player.
         // Closing AdvancedPlayback also cancels fades, timers and pending restores.
         player.pause()

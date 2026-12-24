@@ -108,7 +108,8 @@ internal class AdvancedMenus(
             "A–B repeat: "+(service()?.loopStatus()?:"Off"),
             "Bookmarks",
             "Restore saved queue (paused)",
-            "Audio processing"
+            "Audio processing",
+            "Android Auto controls"
         )){i->when(i){
             0->preferences()
             1->sleep()
@@ -116,7 +117,40 @@ internal class AdvancedMenus(
             3->bookmarks()
             4->{service()?.restoreQueue{ok->note(if(ok)"Queue restored" else "No available saved queue")}?:note("Player unavailable")}
             5->audio()
+            6->carControls()
         }}
+    }
+    private fun carControls(){
+        choice("Android Auto controls",listOf("Music actions","Podcast actions","Playlist destination")){which->
+            if(which==2){
+                val lists=PersonalStore.current(Telegram.accountId).playlists
+                val selected=p.getString("carPlaylist","").orEmpty()
+                single("Add to playlist destination",listOf("None")+lists.map{it.name},
+                    lists.indexOfFirst{it.id==selected}+1){i->
+                    p.edit().putString("carPlaylist",lists.getOrNull(i-1)?.id.orEmpty()).apply()
+                }
+                return@choice
+            }
+            val podcast=which==1
+            val order=if(podcast)CarControls.podcasts else CarControls.music
+            val enabled=CarControls.configured(podcast).toMutableList()
+            // Order is determined by the selected priority; tap to remove, then
+            // re-enable to move a control to the end of the priority list.
+            val box=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(24,8,24,8)}
+            val priority=text("");box.addView(text("Android Auto chooses which actions fit. Enable in priority order; reselect an action to move it to the end."))
+            box.addView(priority)
+            fun refresh(){priority.text=if(enabled.isEmpty())"Standard controls only" else enabled.joinToString(" → "){CarControls.labels[it].orEmpty()}}
+            order.forEach{action->box.addView(CheckBox(activity).apply{
+                text=CarControls.labels[action];isChecked=action in enabled
+                setOnCheckedChangeListener{_,checked->enabled.remove(action);if(checked)enabled.add(action);refresh()}
+            })}
+            refresh()
+            AlertDialog.Builder(activity).setTitle(if(podcast)"Podcast actions" else "Music actions")
+                .setView(ScrollView(activity).apply{addView(box)})
+                .setNegativeButton("Cancel",null).setPositiveButton("Save"){_,_->
+                    p.edit().putString(if(podcast)"carPodcastActions" else "carMusicActions",enabled.joinToString(",")).apply()
+                }.show()
+        }
     }
     private fun preferences(){
         val box=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(32,12,32,12)}

@@ -46,13 +46,20 @@ internal object BrowserProbe {
                         override fun onChildrenLoaded(parentId:String,children:List<MediaBrowser.MediaItem>){
                             if(finished)return
                             rootCount=children.size
-                            if(children.none{it.mediaId=="all"&&it.isBrowsable})return finish(false,"All songs folder missing ($rootCount root entries)")
-                            stage="all songs"
-                            client.subscribe("all",object:MediaBrowser.SubscriptionCallback(){
+                            if(children.none{it.mediaId=="library"&&it.isBrowsable})return finish(false,"Library tab missing ($rootCount root entries)")
+                            stage="library"
+                            client.subscribe("library",object:MediaBrowser.SubscriptionCallback(){
                                 override fun onChildrenLoaded(parentId:String,children:List<MediaBrowser.MediaItem>){
-                                    finish(true,"Root: $rootCount entries. All songs: ${children.size} entries (tracks or folders).")
+                                    if(children.none{it.mediaId=="all"&&it.isBrowsable})return finish(false,"All songs folder missing")
+                                    stage="all songs"
+                                    client.subscribe("all",object:MediaBrowser.SubscriptionCallback(){
+                                        override fun onChildrenLoaded(parentId:String,children:List<MediaBrowser.MediaItem>){
+                                            finish(true,"Root: $rootCount tabs. All songs: ${children.size} entries (tracks or folders).")
+                                        }
+                                        override fun onError(parentId:String){finish(false,"All songs request failed")}
+                                    })
                                 }
-                                override fun onError(parentId:String){finish(false,"All songs request failed")}
+                                override fun onError(parentId:String){finish(false,"Library request failed")}
                             })
                         }
                         override fun onError(parentId:String){finish(false,"Root children request failed")}

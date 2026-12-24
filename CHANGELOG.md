@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+- Expand the existing Android Auto media browser with Home, Library, Playlists and Podcasts tabs, local collections, recent albums, favorites, smart shuffle and a saved queue resume action. Respect smaller root limits.
+- Provide list/grid hints, category icons and authorized, read-only cached artwork URIs. No extra database, audio download path or Car App Library dependency.
+- Resolve car contextual selections to bounded physical recording queues and valid podcast resume positions. Add local accent-insensitive browsing search and media-session voice request resolution.
+- Add configurable car actions for favorites, shuffle, repeat, seek intervals, speed, quality and adding to a chosen personal playlist. Keep the existing phone playback session and sync policy.
+- Add car policy tests and a parked-car/Desktop Head Unit validation checklist. The host chooses layout and actions; live Android Auto testing is required.
+
 ## 0.7.2
 - Improve Watch artwork quality using adaptive JPEG encoding at up to 192x192, capped at 12 KiB; retain the existing transport and event-driven updates.
 - Offer clear, moderately blurred or black player backgrounds, retaining the existing thumbnail in black mode and migrating the previous configuration.
