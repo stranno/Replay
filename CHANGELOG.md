@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+- Normalize Android Auto browsing icons with dedicated high-resolution vector resources and consistent optical margins across Home, Library, Playlists and Podcasts. Pad direct-play actions separately to compensate for host category insets.
+- Improve missing-art placeholders without changing cached album artwork, browsing behavior, playback controls, widgets or Wear OS transport.
+
 ## 0.9.1
 - Route Quick Play presets directly through the active playback session; connect only for cold starts. Validate playlist contents and selection rather than transient Media3 timeline instance identity.
 - Bind all shortcut tile touch targets explicitly and report empty collections, playback and library changes, connection failures and timeout results in the widget DBG.

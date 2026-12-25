@@ -1,4 +1,5 @@
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -39,24 +40,56 @@ class CarTests(unittest.TestCase):
         library=src.split('"library"->listOf(',1)[1].split('"playlists"->',1)[0]
         for key in ("albums","artists","genres","all","sources"):
             self.assertIn(f'category("{key}",',library)
-        self.assertIn('category("albums","Albums",R.drawable.car_album,GRID)',library)
-        self.assertIn('category("genres","Genres",R.drawable.car_genre)',library)
+        self.assertIn('category("albums","Albums",R.drawable.car_browse_album,GRID)',library)
+        self.assertIn('category("genres","Genres",R.drawable.car_browse_genre)',library)
         self.assertIn('if(n.base=="albums"||n.base=="recent-albums")GRID else LIST',src)
         self.assertIn("if(style==LIST&&artwork==null)CATEGORY_LIST else style",src)
-        self.assertIn("if(style==GRID)R.drawable.car_album_placeholder",src)
+        self.assertIn("if(style==GRID)R.drawable.car_browse_album_placeholder",src)
         self.assertIn("else rows.subList(n.start,end).map{song(it,n.base)}",src)
 
     def test_navigation_vector_sizes(self):
         drawables=ROOT/"app/src/main/res/drawable"
-        for name in ("car_album","car_artist","car_genre","car_music","car_folder"):
+        names={"home","library","playlist","podcast","album","artist","genre",
+               "music","folder","heart","history","quick_play","quick_shuffle",
+               "song_placeholder","album_placeholder"}
+        expected={"car_browse_"+name for name in names}
+        self.assertEqual({p.stem for p in drawables.glob("car_browse_*.xml")},expected)
+        for name in expected:
             root=ET.parse(drawables/(name+".xml")).getroot()
-            self.assertEqual(root.tag,"vector")
-            self.assertEqual(root.get(ANDROID+"width"),"48dp")
-            self.assertEqual(root.get(ANDROID+"height"),"48dp")
-        placeholder=ET.parse(drawables/"car_album_placeholder.xml").getroot()
-        self.assertEqual(placeholder.get(ANDROID+"width"),"96dp")
-        self.assertEqual(placeholder.get(ANDROID+"viewportWidth"),"48")
-        self.assertIsNotNone(placeholder.find("group/path"))
+            self.assertEqual(root.tag,"vector",name)
+            size="128dp" if name.endswith("album_placeholder") else "96dp"
+            self.assertEqual(root.get(ANDROID+"width"),size,name)
+            self.assertEqual(root.get(ANDROID+"height"),size,name)
+            self.assertEqual(root.get(ANDROID+"viewportWidth"),"24",name)
+            self.assertEqual(root.get(ANDROID+"viewportHeight"),"24",name)
+            paths=root.findall(".//path")
+            self.assertTrue(paths,name)
+            for path in paths:
+                self.assertTrue(path.get(ANDROID+"pathData"),name)
+                for color in ("fillColor","strokeColor"):
+                    self.assertIn(path.get(ANDROID+color),
+                                  (None,"@android:color/white","#00000000"),name)
+        src=(APP/"CarBrowser.kt").read_text()
+        self.assertEqual(set(re.findall(r"R\.drawable\.(car_\w+)",src)),expected)
+        self.assertIn("CarArtworkProvider.uri(t)?:icon(R.drawable.car_browse_song_placeholder)",src)
+
+    def test_quick_play_icons_keep_immediate_actions(self):
+        drawables=ROOT/"app/src/main/res/drawable"
+        for name in ("quick_play","quick_shuffle","song_placeholder","album_placeholder"):
+            group=ET.parse(drawables/("car_browse_"+name+".xml")).getroot().find("group")
+            self.assertIsNotNone(group,name)
+            scale=float(group.get(ANDROID+"scaleX"))
+            self.assertEqual(scale,float(group.get(ANDROID+"scaleY")),name)
+            self.assertTrue(0.5<=scale<0.8,name)
+        src=(APP/"CarBrowser.kt").read_text()
+        start=src.split("private fun start(",1)[1].split("private fun song(",1)[0]
+        self.assertIn(".setIsBrowsable(false).setIsPlayable(true)",start)
+        self.assertIn("putInt(SINGLE_STYLE,LIST)",start)
+        self.assertNotIn("CATEGORY_LIST",start)
+        self.assertIn('start("continue","Continue listening",R.drawable.car_browse_quick_play',src)
+        self.assertIn('start("smart","Smart shuffle",R.drawable.car_browse_quick_shuffle',src)
+        for name in ("CarControls.kt","WidgetRenderer.kt"):
+            self.assertNotIn("car_browse_",(APP/name).read_text())
 
     def test_read_only_artwork_authority(self):
         manifest=ET.parse(ROOT/"app/src/main/AndroidManifest.xml").getroot()

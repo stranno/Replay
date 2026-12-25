@@ -122,6 +122,8 @@ internal class CarBrowser(private val context:Context) {
             }.build()).build()
     private fun node(id:String,title:String,res:Int,style:Int=LIST,childStyle:Int=LIST)=folder(id,title,icon(res),style=style,childStyle=childStyle)
     private fun category(id:String,title:String,res:Int,childStyle:Int=LIST)=node(id,title,res,CATEGORY_LIST,childStyle)
+    // CATEGORY_LIST adds host-side margins and is only valid for browsable items.
+    // Quick Play stays immediately playable; its own padded vector balances that larger slot.
     private fun start(id:String,title:String,res:Int,group:String=""):MediaItem =
         MediaItem.Builder().setMediaId("start/$id").setMediaMetadata(MediaMetadata.Builder().setTitle(title)
             .setIsBrowsable(false).setIsPlayable(true).setArtworkUri(icon(res))
@@ -130,7 +132,7 @@ internal class CarBrowser(private val context:Context) {
         MediaItem.Builder().setMediaId(CarPolicy.playId(base,t.key))
             .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title.take(160)).setArtist(t.artist.take(120))
                 .setSubtitle(t.artist.take(120)).setAlbumTitle(t.album.take(160)).setIsPlayable(true).setIsBrowsable(false)
-                .setArtworkUri(CarArtworkProvider.uri(t)?:icon(R.drawable.car_music))
+                .setArtworkUri(CarArtworkProvider.uri(t)?:icon(R.drawable.car_browse_song_placeholder))
                 .setExtras(Bundle().apply{putInt(SINGLE_STYLE,LIST);if(header.isNotEmpty())putString(GROUP_TITLE,header)}).build()).build()
     private fun playable(t:Track)=t.item(false).let{item->
         item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(CarArtworkProvider.uri(t)).build()).build()
@@ -144,29 +146,29 @@ internal class CarBrowser(private val context:Context) {
         putBoolean("android.media.browse.SEARCH_SUPPORTED",true)
     }).build()
     private fun roots(style:Int=LIST)=listOf(
-        node("home","Home",R.drawable.car_home,style),node("library","Library",R.drawable.car_library,style),
-        node("playlists","Playlists",R.drawable.car_playlist,style),node("podcasts","Podcasts",R.drawable.car_podcast,style))
+        node("home","Home",R.drawable.car_browse_home,style),node("library","Library",R.drawable.car_browse_library,style),
+        node("playlists","Playlists",R.drawable.car_browse_playlist,style),node("podcasts","Podcasts",R.drawable.car_browse_podcast,style))
     private fun rootChildren(id:String):List<MediaItem>?{
         if(id=="root")return roots()
         val limit=id.removePrefix("root/").toIntOrNull()?:return null
         return if(id.startsWith("root/")&&limit in 1..3)
-            listOf(node("home/compact/$limit","Home",R.drawable.car_home))+roots().drop(1).take(limit-1)else null
+            listOf(node("home/compact/$limit","Home",R.drawable.car_browse_home))+roots().drop(1).take(limit-1)else null
     }
     private fun home(m:CarLibrary,v:PersonalView):List<MediaItem> = buildList{
-        if(savedQueue(m.account)!=null||m.rows("recent",v).orEmpty().isNotEmpty())add(start("continue","Continue listening",R.drawable.car_play,"Quick play"))
-        if(m.rows("music",v).orEmpty().isNotEmpty())add(start("smart","Smart shuffle",R.drawable.car_shuffle,"Quick play"))
-        add(folder("favorites","Favorites",icon(R.drawable.car_heart),style=CATEGORY_LIST,group="Your music"))
-        add(folder("recent","Recently played",icon(R.drawable.car_history),style=CATEGORY_LIST,group="Your music"))
-        add(folder("recent-albums","Recent albums",icon(R.drawable.car_album),style=CATEGORY_LIST,childStyle=GRID,group="Your music"))
+        if(savedQueue(m.account)!=null||m.rows("recent",v).orEmpty().isNotEmpty())add(start("continue","Continue listening",R.drawable.car_browse_quick_play,"Quick play"))
+        if(m.rows("music",v).orEmpty().isNotEmpty())add(start("smart","Smart shuffle",R.drawable.car_browse_quick_shuffle,"Quick play"))
+        add(folder("favorites","Favorites",icon(R.drawable.car_browse_heart),style=CATEGORY_LIST,group="Your music"))
+        add(folder("recent","Recently played",icon(R.drawable.car_browse_history),style=CATEGORY_LIST,group="Your music"))
+        add(folder("recent-albums","Recent albums",icon(R.drawable.car_browse_album),style=CATEGORY_LIST,childStyle=GRID,group="Your music"))
     }
     private fun categoryFolders(id:String,m:CarLibrary,v:PersonalView):List<MediaItem>?=when(id){
         "home"->home(m,v)
         "home/compact/1","home/compact/2","home/compact/3"->home(m,v)+roots(CATEGORY_LIST).drop(id.substringAfterLast('/').toInt())
-        "library"->listOf(category("albums","Albums",R.drawable.car_album,GRID),
-            category("artists","Artists",R.drawable.car_artist),category("genres","Genres",R.drawable.car_genre),
-            category("all","All songs",R.drawable.car_music),category("sources","Sources",R.drawable.car_folder))
-        "playlists"->listOf(category("saved","Personal playlists",R.drawable.car_playlist),category("topics","Telegram topics",R.drawable.car_folder),category("favorites","Favorites",R.drawable.car_heart))
-        "podcasts"->listOf(category("podcast-recent","Continue episodes",R.drawable.car_history),category("episodes","All episodes",R.drawable.car_podcast),category("podcast-favorites","Favorite episodes",R.drawable.car_heart))
+        "library"->listOf(category("albums","Albums",R.drawable.car_browse_album,GRID),
+            category("artists","Artists",R.drawable.car_browse_artist),category("genres","Genres",R.drawable.car_browse_genre),
+            category("all","All songs",R.drawable.car_browse_music),category("sources","Sources",R.drawable.car_browse_folder))
+        "playlists"->listOf(category("saved","Personal playlists",R.drawable.car_browse_playlist),category("topics","Telegram topics",R.drawable.car_browse_folder),category("favorites","Favorites",R.drawable.car_browse_heart))
+        "podcasts"->listOf(category("podcast-recent","Continue episodes",R.drawable.car_browse_history),category("episodes","All episodes",R.drawable.car_browse_podcast),category("podcast-favorites","Favorite episodes",R.drawable.car_browse_heart))
         else->null
     }
     private data class Node(val base:String,val start:Int=0,val end:Int?=null)
@@ -182,11 +184,11 @@ internal class CarBrowser(private val context:Context) {
     private fun groupItem(g:CarLibrary.Group,style:Int=LIST,header:String=""):MediaItem {
         val artwork=g.artwork?.let{CarArtworkProvider.uri(it)}
         val fallback=when(g.id.substringBefore('/')){
-            "album"->if(style==GRID)R.drawable.car_album_placeholder else R.drawable.car_album
-            "artist"->R.drawable.car_artist
-            "genre"->R.drawable.car_genre
-            "playlist"->R.drawable.car_playlist
-            else->R.drawable.car_folder
+            "album"->if(style==GRID)R.drawable.car_browse_album_placeholder else R.drawable.car_browse_album
+            "artist"->R.drawable.car_browse_artist
+            "genre"->R.drawable.car_browse_genre
+            "playlist"->R.drawable.car_browse_playlist
+            else->R.drawable.car_browse_folder
         }
         // Only album covers use large tiles; icon-only lists get the host's category margins.
         val itemStyle=if(style==LIST&&artwork==null)CATEGORY_LIST else style
@@ -203,7 +205,7 @@ internal class CarBrowser(private val context:Context) {
         val end=minOf(n.end?:count,count)
         if(n.start>=end)return emptyList()
         val ranges=BrowseRanges.children(n.start,end)
-        if(ranges.isNotEmpty())return ranges.map{category("range/${it.start}/${it.end}/${n.base}","${it.start+1}–${it.end}",R.drawable.car_folder)}
+        if(ranges.isNotEmpty())return ranges.map{category("range/${it.start}/${it.end}/${n.base}","${it.start+1}–${it.end}",R.drawable.car_browse_folder)}
         return if(groups!=null)groups.subList(n.start,end).map{groupItem(it,if(n.base=="albums"||n.base=="recent-albums")GRID else LIST)}
         else rows.subList(n.start,end).map{song(it,n.base)}
     }
@@ -222,7 +224,7 @@ internal class CarBrowser(private val context:Context) {
     fun getItem(id:String):ListenableFuture<LibraryResult<MediaItem>> {
         rootChildren(id)?.let{return Futures.immediateFuture(LibraryResult.ofItem(folder(id,"Replay"),null))}
         roots().find{it.mediaId==id}?.let{return Futures.immediateFuture(LibraryResult.ofItem(it,null))}
-        if(id in listOf("home/compact/1","home/compact/2","home/compact/3"))return Futures.immediateFuture(LibraryResult.ofItem(node(id,"Home",R.drawable.car_home),null))
+        if(id in listOf("home/compact/1","home/compact/2","home/compact/3"))return Futures.immediateFuture(LibraryResult.ofItem(node(id,"Home",R.drawable.car_browse_home),null))
         return query{
             val a=account()
             if(a==0L)LibraryResult.ofError(accountError())else{
@@ -231,7 +233,7 @@ internal class CarBrowser(private val context:Context) {
                 val item=when{
                     sel!=null->trackSelection(m,sel,v)?.let{song(it,sel.group)}
                     id.startsWith("start/")->home(m,v).find{it.mediaId==id}
-                    n?.end!=null->if(m.rows(n.base,v)!=null||m.groups(n.base,v)!=null)category(id,"${n.start+1}–${n.end}",R.drawable.car_folder)else null
+                    n?.end!=null->if(m.rows(n.base,v)!=null||m.groups(n.base,v)!=null)category(id,"${n.start+1}–${n.end}",R.drawable.car_browse_folder)else null
                     else-> m.find(id,v)?.let{groupItem(it)} ?:
                         (home(m,v)+roots().flatMap{categoryFolders(it.mediaId,m,v).orEmpty()}).find{it.mediaId==id} ?:
                         Library.track(id)?.let{playable(it)}

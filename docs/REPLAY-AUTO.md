@@ -1,4 +1,4 @@
-# Replay Auto (0.8.1)
+# Replay Auto (0.9.2)
 
 Replay uses the standard Android Auto media browser/session, not the experimental
 Car App Library MEDIA templates. The host controls the final layout, visible
@@ -21,6 +21,21 @@ index; sign in and choose sources on the phone first.
   to overflow or omit them. During an Auto connection, legacy system surfaces
   may mirror the same session custom actions.
 
+## Browsing icon design
+
+- Dedicated white vector resources use a 24×24 viewport and a common 96 dp
+  intrinsic size to avoid mixing small 24/48 dp sources when the host
+  rasterizes or scales them. The 96 dp dimension is a source size, not a
+  fixed on-screen display size.
+- Navigation lists share consistent optical margins and category-list hints.
+  Quick Play actions remain directly playable with regular list hints and
+  separately padded glyphs, because the host's category-list margins are only
+  available for browsable items.
+- Missing song covers use a padded note; missing album-grid covers use a
+  128 dp padded disc vector. Cached cover URIs remain unchanged.
+- The host still determines actual pixel size, row height, tint and spacing.
+  Playback control icons, launcher widgets and Watch artwork are unchanged.
+
 ## Validation checklist (parked or Desktop Head Unit)
 
 1. Install the matching phone APK. No Wear OS reinstall is necessary for the
@@ -34,6 +49,9 @@ index; sign in and choose sources on the phone first.
    Sources and Topics (lists). Check saved playlists, favorites and recent
    albums; artwork should be shown for already cached covers. Verify that
    uncached albums use the padded placeholder. Actual sizing is host-controlled.
+   Compare Quick Play glyph sizes and sharpness with Favorites and Library,
+   then verify the four tabs, Playlists and Podcasts. Reconnect Auto after
+   upgrading if it displays cached icons; no library reset is required.
    Verify a compilation with title-only grouping.
 4. Select a middle song in an album, source or personal playlist. Verify
    Previous/Next, queue contents, selected position and quality representative.
