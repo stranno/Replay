@@ -1,0 +1,25 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/widget_background" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:src="@drawable/widget_preview_bg" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="3dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:orientation="horizontal" android:layout_weight="1">
+            <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:layout_margin="2dp" android:background="@drawable/widget_cell" android:id="@+id/widget_preset_0" android:layout_weight="1">
+                <ImageView android:id="@+id/widget_preset_icon_0" android:layout_width="26dp" android:layout_height="26dp" android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/car_play" />
+                <TextView android:id="@+id/widget_preset_label_0" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Continue" android:textSize="12sp" android:textColor="#E4F2ED" android:maxLines="1" android:ellipsize="end" android:gravity="center" android:layout_marginStart="3dp" android:layout_marginEnd="3dp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:layout_margin="2dp" android:background="@drawable/widget_cell" android:id="@+id/widget_preset_1" android:layout_weight="1">
+                <ImageView android:id="@+id/widget_preset_icon_1" android:layout_width="26dp" android:layout_height="26dp" android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/car_heart" />
+                <TextView android:id="@+id/widget_preset_label_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Favorites" android:textSize="12sp" android:textColor="#E4F2ED" android:maxLines="1" android:ellipsize="end" android:gravity="center" android:layout_marginStart="3dp" android:layout_marginEnd="3dp" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:orientation="horizontal" android:layout_weight="1">
+            <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:layout_margin="2dp" android:background="@drawable/widget_cell" android:id="@+id/widget_preset_2" android:layout_weight="1">
+                <ImageView android:id="@+id/widget_preset_icon_2" android:layout_width="26dp" android:layout_height="26dp" android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/car_shuffle" />
+                <TextView android:id="@+id/widget_preset_label_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Smart shuffle" android:textSize="12sp" android:textColor="#E4F2ED" android:maxLines="1" android:ellipsize="end" android:gravity="center" android:layout_marginStart="3dp" android:layout_marginEnd="3dp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:layout_margin="2dp" android:background="@drawable/widget_cell" android:id="@+id/widget_preset_3" android:layout_weight="1">
+                <ImageView android:id="@+id/widget_preset_icon_3" android:layout_width="26dp" android:layout_height="26dp" android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/car_podcast" />
+                <TextView android:id="@+id/widget_preset_label_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Podcasts" android:textSize="12sp" android:textColor="#E4F2ED" android:maxLines="1" android:ellipsize="end" android:gravity="center" android:layout_marginStart="3dp" android:layout_marginEnd="3dp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

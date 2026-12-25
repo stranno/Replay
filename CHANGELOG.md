@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+- Add five native launcher widgets: Mini Player, Compact Player, Now Playing, Quick Play and Up Next. Adapt playback layouts and queue row count to widget size.
+- Configure each placement independently with four background modes, system/artwork/custom accent, opacity, corners, format and optional transport buttons.
+- Offer four individually configurable Quick Play shortcuts using the local library and saved queue. Resolve favorites, smart shuffle, podcast resumes and account-bound collections through the existing queue projection.
+- Open the existing player or queue from widget artwork and labels; jump to validated upcoming items in actual shuffle/repeat order.
+- Use bounded cached artwork, event-driven full updates and screen-on progress-only updates at most every 15 seconds. No new dependency, service, network polling or periodic widget alarm. Honor playback task-removal behavior.
+- Add a widget DBG counter, host-side policy/resource tests and a launcher validation checklist.
+
 ## 0.8.1
 - Use compact Android Auto category rows instead of oversized Library navigation tiles. Keep album artwork grids and song lists, differentiate genre icons and improve browsing vector resolution and missing-cover placeholders. Preserve host-controlled layout, playback and Wear protocol.
 

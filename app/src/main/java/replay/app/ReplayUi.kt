@@ -82,6 +82,7 @@ internal data class SourcePickerUi(
     val saving:Boolean=false, val error:String="", val mainLimit:Int=100, val archiveLimit:Int=0, val topicChat:ChatChoice?=null
 )
 internal class ReplayUiState {
+    var widgetDestination by mutableStateOf("")
     var tracks by mutableStateOf(emptyList<Track>())
     var aliases by mutableStateOf(emptyMap<String,String>())
     var recordingIds by mutableStateOf(emptyMap<String,String>())
@@ -120,6 +121,7 @@ internal interface ReplayActions {
     fun quality()
     fun audio()
     fun advanced()
+    fun widgets()
     fun settings()
     fun diagnostics()
     fun updates()
@@ -237,6 +239,12 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
             }
         }
         val activeId by remember(state){derivedStateOf{state.now.id}}
+        LaunchedEffect(state.widgetDestination,activeId){
+            if(state.widgetDestination.isNotBlank()&&activeId.isNotBlank()){
+                full=true;lyrics=false;queue=state.widgetDestination=="queue"
+                state.widgetDestination=""
+            }else if(state.widgetDestination.isNotBlank()){kotlinx.coroutines.delay(5000);state.widgetDestination=""}
+        }
         val lyricKey=activeId.takeIf{lyrics&&!queue&&state.picker==null&&it.isNotBlank()}
         DisposableEffect(lyricKey){actions.showLyrics(lyricKey);onDispose{actions.showLyrics(null)}}
         var menu by remember{mutableStateOf(false)}
@@ -335,6 +343,7 @@ internal fun ReplayLibrary(state:ReplayUiState,actions:ReplayActions){
                                         DropdownMenuItem(text={Text("Appearance")},onClick={menu=false;themeDialog=true})
                                         DropdownMenuItem(text={Text("Quality: "+state.quality)},onClick={menu=false;actions.quality()})
                                         DropdownMenuItem(text={Text("Playback & storage")},onClick={menu=false;actions.settings()})
+                                        DropdownMenuItem(text={Text("Launcher widgets")},onClick={menu=false;actions.widgets()})
                                         DropdownMenuItem(text={Text("Audio processing")},onClick={menu=false;actions.audio()})
                                         DropdownMenuItem(text={Text("Advanced playback")},onClick={menu=false;actions.advanced()})
                                         DropdownMenuItem(text={Text("Lyrics")},onClick={menu=false;actions.lyricsSettings()})

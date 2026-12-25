@@ -70,7 +70,12 @@ class MainActivity:ComponentActivity(){
         Telegram.observe(listener);Telegram.observeGap(gapListener);Indexer.observe(indexListener);PersonalStore.observe(personalListener)
         connectPlayback()
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
+        widgetIntent(intent)
         updater.autoCheck()
+    }
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);widgetIntent(intent)}
+    private fun widgetIntent(intent:Intent){
+        ui.widgetDestination=when(intent.action){"replay.app.widget.OPEN_PLAYER"->"player";"replay.app.widget.OPEN_QUEUE"->"queue";else->""}
     }
     private fun connectPlayback(retries:Int=3){
         if(isDestroyed||future!=null||controller!=null)return
@@ -337,6 +342,7 @@ class MainActivity:ComponentActivity(){
         override fun saveSources()=savePicker()
         override fun closeSources(){if(ui.picker?.saving!=true){pickerGeneration++;ui.picker=null}}
         override fun sync(){AlertDialog.Builder(this@MainActivity).setTitle("Library synchronization").setItems(arrayOf("Sync now","Verify full history (keep cached files)","Metadata progress","Metadata network: "+(if(MetadataIndexer.mobileAllowed())"Wi-Fi + mobile data" else "Wi-Fi only"),"Enricher catalog")){_,i->when(i){0,1->{this@MainActivity.sync(i==1);MetadataIndexer.resume(true)};2->metadataProgress();3->metadataNetwork();4->catalogSettings()}}.show()}
+        override fun widgets()=WidgetProviders.configurePlaced(this@MainActivity)
         override fun settings()=this@MainActivity.settings()
         override fun audio()=advancedMenus.audio()
         override fun advanced()=advancedMenus.playback()

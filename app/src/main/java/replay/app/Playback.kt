@@ -580,6 +580,8 @@ class PlaybackService:MediaLibraryService(){
             active?.startCacheClear(audio,metadata,done)?:false
         internal fun advanced():AdvancedPlayback?=active?.advancedPlayback
         internal fun watchPlayer():Player?=active?.takeUnless{it.destroyed}?.player
+        internal fun widgetQueue(group:String,account:Long)=active?.takeUnless{it.destroyed}?.browser?.widgetQueue(group,account)
+        internal fun widgetDetail(key:String)=active?.takeUnless{it.destroyed}?.browser?.detail(key)
         fun accountSyncIdle():Boolean=active==null||Downloads.metadataIdle()
         fun audioDebug():String=active?.advancedPlayback?.debug()?:"DSP: unavailable"
         fun resetAudioDiagnostics(){active?.advancedPlayback?.reset()}
@@ -619,7 +621,7 @@ class PlaybackService:MediaLibraryService(){
     private val ids=mutableMapOf<String,Int>()
     private val completed=mutableSetOf<String>()
     private var lastTrimAt=0L
-    private val tick=object:Runnable{override fun run(){plan();ledger.tick();advancedPlayback.update();val now=android.os.SystemClock.elapsedRealtime();if(now-lastPersonalSync>=300000L){lastPersonalSync=now;PersonalSync.request()};handler.postDelayed(this,500)}}
+    private val tick=object:Runnable{override fun run(){plan();ledger.tick();advancedPlayback.update();WidgetHub.tick();val now=android.os.SystemClock.elapsedRealtime();if(now-lastPersonalSync>=300000L){lastPersonalSync=now;PersonalSync.request()};handler.postDelayed(this,500)}}
     override fun onCreate(){super.onCreate()
         browser=CarBrowser(this);CarBrowser.trace("Playback service created");browser.restore()
         val renderers=object:DefaultRenderersFactory(this){
@@ -722,6 +724,7 @@ class PlaybackService:MediaLibraryService(){
             override fun onEvents(player:Player,events:Player.Events){
                 if(destroyed)return
                 WatchPhone.playerChanged()
+                WidgetHub.playerChanged(events.contains(Player.EVENT_POSITION_DISCONTINUITY))
                 if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||
                     events.contains(Player.EVENT_REPEAT_MODE_CHANGED)||events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)||
                     events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED))carControls.changed()
@@ -740,6 +743,7 @@ class PlaybackService:MediaLibraryService(){
         })
         active=this
         WatchPhone.playerChanged()
+        WidgetHub.playerChanged(true)
         handler.post(tick)
     }
     private fun startCacheClear(audio:Boolean,metadata:Boolean,done:(Result<CacheReset>)->Unit):Boolean {
@@ -938,6 +942,7 @@ class PlaybackService:MediaLibraryService(){
         if(active===this){
             active=null
             WatchPhone.playerChanged()
+            WidgetHub.sessionClosed()
             Downloads.setMetadataIdle(false)
             Downloads.setPrefetchAllowed(false)
             Lyrics.safety(null,false,false)

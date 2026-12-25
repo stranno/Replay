@@ -144,6 +144,7 @@ object Diagnostics {
             buildString{
                 appendLine("REPLAY ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) | DBG")
                 appendLine("Layout: $layoutSummary")
+                appendLine(WidgetHub.debug())
                 appendLine("Quality: ${RecordingCatalog.label()} | $recordingSummary")
                 appendLine(PlaybackService.audioDebug())
                 appendLine("Player: $playerState | ${if(p?.isPlaying==true)"playing" else "not playing"}")

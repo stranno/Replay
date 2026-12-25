@@ -340,6 +340,24 @@ internal class CarBrowser(private val context:Context) {
             item.requestMetadata.searchQuery!=null||item.mediaId.isBlank()->requireNotNull(voice(m,v,item))
             else->throw IllegalArgumentException("Invalid car selection")
         }
+        selectionQueue(m,v,group,track,position)
+    }
+    data class WidgetQueuePlan(val plan:QueuePlan,val sources:Set<SourceKey>,val saver:Boolean,val titleOnly:Boolean)
+    fun widgetQueue(group:String,expectedAccount:Long):ListenableFuture<WidgetQueuePlan> = submit{
+        require(WidgetPolicy.builtin(group)||WidgetPolicy.validPreset(group,expectedAccount))
+        check(!Downloads.isClearing)
+        val a=account();require(WidgetPolicy.accountMatches(expectedAccount,a))
+        val m=model(a);val v=m.view()
+        val target=when(group){
+            "continue"->"recent"
+            "podcasts"->if(m.rows("podcast-recent",v).orEmpty().isNotEmpty())"podcast-recent" else "episodes"
+            else->group
+        }
+        val plan=(if(group=="continue")restore(m) else null)?:selectionQueue(m,v,target,null,C.TIME_UNSET)
+        require(stillCurrent(m)&&!Downloads.isClearing)
+        WidgetQueuePlan(plan,m.sources.map{it.key}.toSet(),m.catalog.saver,m.titleOnly)
+    }
+    private fun selectionQueue(m:CarLibrary,v:PersonalView,group:String,track:Track?,position:Long):QueuePlan{
         val candidates=if(group=="single")listOf(requireNotNull(track))else requireNotNull(m.rows(group,v))
         require(candidates.isNotEmpty())
         val smart=group=="smart"
@@ -358,7 +376,7 @@ internal class CarBrowser(private val context:Context) {
         val entries=rows.subList(start,minOf(start+CarPolicy.MAX_QUEUE,rows.size)).map(::playable)
         require(stillCurrent(m)&&!Downloads.isClearing&&Library.track(chosen.key)!=null)
         trace("Queue: ${entries.size} / index ${index-start} / resume ${pos>0} / smart $smart")
-        QueuePlan(entries,index-start,pos,smart,a)
+        return QueuePlan(entries,index-start,pos,smart,m.account)
     }
     data class Detail(val key:String,val canonical:String,val aliases:List<String>,val podcast:Boolean)
     fun detail(key:String):ListenableFuture<Detail> = submit{

@@ -1,6 +1,6 @@
 # Replay
 
-Personal Telegram music library for Android. **Development build: 0.8.1.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
+Personal Telegram music library for Android. **Development build: 0.9.0.** Replay adapts Relay's TDLib authentication and connection management from the revision recorded in `RELAY_BASE.txt`. It is a standalone application (`replay.app`); its database, TDLib session and audio files are separate from Relay.
 
 ## Current implementation
 
@@ -14,6 +14,17 @@ Personal Telegram music library for Android. **Development build: 0.8.1.** Repla
 - Progressive playback from TDLib's downloaded prefix, or optional wait-until-complete mode. Adaptive full-file downloads for subsequent queue items, prefetch target in minutes (default 15), audio cache target in MiB (default 512). Playback gets exclusive access to Replay’s speculative download budget during startup, seek and buffering; after playback advances and the buffer reaches 15 s, the next track downloads one at a time. Prefetch suspends below 7.5 s, and resumes at 15 s (or when buffered to the end of a shorter track). A 0-minute target disables speculative downloads. TDLib owns the sole audio copy. Cache trimming uses TDLib APIs and protects active reads and the current prefetch plan.
 - Favorites, saved playlists (add, remove, reorder, rename, delete), recent and most-played collections, listening history and per-track play counts. Podcast classification defaults to tracks of at least 20 minutes and can be overridden per track. Resume positions are local-first.
 - Opportunistic embedded title/artist/album/genre/duration and artwork extraction using Android's MediaMetadataRetriever after complete downloads. Separate bounded thumbnail cache; no audio re-encoding.
+
+## Launcher widgets
+
+Five native, resizable home-screen widgets: Mini Player, Compact Player, Now Playing,
+Quick Play and Up Next. Their appearance and shortcuts are configured independently
+per placement; use the launcher's widget configuration action or **More → Launcher widgets**.
+Quick Play can resume the saved queue, start favorites, smart shuffle or podcasts,
+or target any locally indexed album, artist, genre, playlist, topic or source.
+Widgets reuse the existing playback service; progress updates are bounded and
+there is no separate polling service. See [launcher widgets](docs/REPLAY-WIDGETS.md)
+for configuration, behavior and the device validation checklist.
 
 ## Advanced audio and playback
 
