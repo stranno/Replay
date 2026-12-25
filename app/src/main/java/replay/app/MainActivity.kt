@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
