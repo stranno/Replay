@@ -342,6 +342,7 @@ internal class CarBrowser(private val context:Context) {
         }
         selectionQueue(m,v,group,track,position)
     }
+    class EmptySelection:IllegalArgumentException("No available tracks")
     data class WidgetQueuePlan(val plan:QueuePlan,val sources:Set<SourceKey>,val saver:Boolean,val titleOnly:Boolean)
     fun widgetQueue(group:String,expectedAccount:Long):ListenableFuture<WidgetQueuePlan> = submit{
         require(WidgetPolicy.builtin(group)||WidgetPolicy.validPreset(group,expectedAccount))
@@ -359,7 +360,7 @@ internal class CarBrowser(private val context:Context) {
     }
     private fun selectionQueue(m:CarLibrary,v:PersonalView,group:String,track:Track?,position:Long):QueuePlan{
         val candidates=if(group=="single")listOf(requireNotNull(track))else requireNotNull(m.rows(group,v))
-        require(candidates.isNotEmpty())
+        if(candidates.isEmpty())throw EmptySelection()
         val smart=group=="smart"
         var rows=candidates
         if(smart){

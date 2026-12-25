@@ -164,7 +164,13 @@ internal object WidgetHub {
             runCatching{manager.partiallyUpdateAppWidget(id,WidgetRenderer.progress(context,stamp.spec.layout,s));progressUpdates++}
         }
     }
-    fun debug()="Widgets: ${installed.size} placed | full $fullUpdates / progress $progressUpdates"
+    @Volatile private var lastAction="—"
+    fun actionResult(action:String,result:String){
+        lastAction="$action: $result"
+        android.util.Log.d("ReplayWidgets",lastAction)
+        Diagnostics.event("Widget action: $lastAction")
+    }
+    fun debug()="Widgets: ${installed.size} placed | full $fullUpdates / progress $progressUpdates | last $lastAction"
     fun currentDetail(key:String)=detail?.takeIf{it.key==key&&artGeneration==ArtCache.generation}
 }
 // Context.mainExecutor was added in API 28; the app supports API 26.

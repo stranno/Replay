@@ -1,4 +1,4 @@
-# Replay launcher widgets (0.9.0)
+# Replay launcher widgets (0.9.1)
 
 Add widgets through the Android home-screen launcher. Replay provides five native AppWidget providers, not another playback service.
 
@@ -22,7 +22,7 @@ Quick Play defaults to Continue, Favorites, Smart shuffle and Podcasts. Each sho
 
 No periodic AppWidget update interval, separate service, foreground notification, new dependency or network fetch for widgets. The displayed track and upcoming items come from the already active Media3 player. Cached artwork is decoded on demand (192-pixel maximum edge) and backgrounds are bounded to 256 pixels. Full updates are coalesced and compared; active playback uses the existing service tick to send progress-only updates no more often than every 15 seconds while the display is interactive. A seek or state change can update immediately. An explicit playback tap can connect to the existing playback service and restore the account/queue. Widgets do not override the task-removal preference. The launcher can retain the most recently delivered snapshot until receiving an update, as with other Android widgets; ordinary service shutdown clears it. Favorite operations use the existing personal store and alias handling. Commands bind to the placement, configuration token, account, track identity, and (for queue jumps) actual index.
 
-DBG displays placed widget count and full/partial update counts for this process. No new TDLib download path is introduced.
+DBG displays placed widget count, full/partial update counts and the last shortcut result for this process. An unavailable or empty collection reports a reason instead of silently doing nothing. No new TDLib download path is introduced.
 
 ## Device checklist
 

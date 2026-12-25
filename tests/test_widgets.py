@@ -70,11 +70,28 @@ class WidgetTests(unittest.TestCase):
 
     def test_tap_validation_and_queue_resolution(self):
         action = (APP/"WidgetActionReceiver.kt").read_text()
-        for check in ("WidgetProviders.kind", "config.token", "WidgetPolicy.accountMatches", "WidgetPolicy.matchesRow", "serial==sequence", "Downloads.isClearing", "pending.finish()", "result.sources==Library.sources"):
+        for check in ("WidgetProviders.kind", "config.token", "WidgetPolicy.accountMatches", "WidgetPolicy.matchesRow", "serial==sequence", "Downloads.isClearing", "pending.finish()", "result.sources!=Library.sources"):
             self.assertIn(check, action)
         self.assertIn("FLAG_IMMUTABLE", (APP/"WidgetRenderer.kt").read_text())
         self.assertIn("selectionQueue(m,v,target,null,C.TIME_UNSET)", (APP/"CarBrowser.kt").read_text())
         self.assertIn("RecordingCatalog(Library.tracks(account)", (APP/"WidgetConfigActivity.kt").read_text())
+
+    def test_quick_play_prefers_active_session_and_reports_failures(self):
+        action = (APP/"WidgetActionReceiver.kt").read_text()
+        start = action.split("private fun start(c:Context", 1)[1]
+        self.assertLess(start.index("PlaybackService.watchPlayer()?.let{resolve(it);return}"),
+                        start.index("MediaController.Builder"))
+        self.assertIn("queueState(p)!=before", start)
+        self.assertNotIn("currentTimeline===", action)
+        self.assertIn("List(p.mediaItemCount){p.getMediaItemAt(it).mediaId}", action)
+        self.assertIn("No tracks in this collection", start)
+        self.assertIn("WidgetHub.actionResult(label", start)
+        self.assertIn("queue?.cancel(false)", start)
+        self.assertIn("h.removeCallbacks(timeout)", start)
+        renderer = (APP/"WidgetRenderer.kt").read_text()
+        self.assertIn("listOf(cells[i],icons[i],labels[i]).forEach{v.setOnClickPendingIntent(it,click)}",renderer)
+        self.assertIn("class EmptySelection", (APP/"CarBrowser.kt").read_text())
+        self.assertIn("last $lastAction", (APP/"WidgetHub.kt").read_text())
 
 if __name__ == "__main__":
     unittest.main()

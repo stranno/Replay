@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+- Route Quick Play presets directly through the active playback session; connect only for cold starts. Validate playlist contents and selection rather than transient Media3 timeline instance identity.
+- Bind all shortcut tile touch targets explicitly and report empty collections, playback and library changes, connection failures and timeout results in the widget DBG.
+
 ## 0.9.0
 - Add five native launcher widgets: Mini Player, Compact Player, Now Playing, Quick Play and Up Next. Adapt playback layouts and queue row count to widget size.
 - Configure each placement independently with four background modes, system/artwork/custom accent, opacity, corners, format and optional transport buttons.

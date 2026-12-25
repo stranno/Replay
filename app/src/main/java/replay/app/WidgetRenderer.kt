@@ -128,7 +128,9 @@ internal object WidgetRenderer {
                     text(v,labels[i],label,fg)
                     val res=when(preset.group.substringBefore('/')){"continue"->R.drawable.car_play;"favorites"->R.drawable.car_heart;"smart"->R.drawable.car_shuffle;"podcasts"->R.drawable.car_podcast;"album"->R.drawable.car_album;"artist"->R.drawable.car_artist;"genre"->R.drawable.car_genre;"playlist"->R.drawable.car_playlist;else->R.drawable.car_folder}
                     icon(c,v,icons[i],res,accent);v.setContentDescription(cells[i],label)
-                    tap(cells[i],"preset",true,"",i,if(preset.account!=0L)preset.account else s.account)
+                    val click=action(c,id,settings,"preset",if(preset.account!=0L)preset.account else s.account,"",i)
+                    // Some launchers route a click to the child rather than its cell.
+                    listOf(cells[i],icons[i],labels[i]).forEach{v.setOnClickPendingIntent(it,click)}
                 }
             }
             WidgetPolicy.Layout.QUEUE->{

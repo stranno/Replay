@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 
 /** Only an explicit launcher tap may start or resume playback. */
 @UnstableApi
@@ -26,9 +27,9 @@ class WidgetActionReceiver:BroadcastReceiver(){
         val account=intent.getLongExtra("account",0)
         val key=intent.getStringExtra("key").orEmpty()
         val index=intent.getIntExtra("index",-1)
-        if(Downloads.isClearing)return
+        if(Downloads.isClearing){WidgetHub.actionResult(command,"Cache cleanup");return}
         val actual=Telegram.accountId.takeIf{Telegram.isReady()}?:0L
-        if(actual!=0L&&!WidgetPolicy.accountMatches(account,actual))return
+        if(actual!=0L&&!WidgetPolicy.accountMatches(account,actual)){WidgetHub.actionResult(command,"Account changed");return}
         val p=PlaybackService.watchPlayer()
         val serial=++sequence
         val preset=if(command=="preset"&&kind==WidgetPolicy.Kind.QUICK)config.presets.getOrNull(index)?:return else null
@@ -36,6 +37,7 @@ class WidgetActionReceiver:BroadcastReceiver(){
         val current=p?.currentMediaItem?.mediaId.orEmpty()
         if(preset?.group=="continue"&&p!=null&&PersonalStore.validTrack(actual,current)&&WidgetPolicy.accountMatches(account,actual)){
             if(!p.playWhenReady||p.playbackState==Player.STATE_ENDED)resume(p)
+            WidgetHub.actionResult("continue","Resumed active queue")
             return
         }
         if(preset!=null||command=="play"&&current.isBlank()){
@@ -71,51 +73,96 @@ class WidgetActionReceiver:BroadcastReceiver(){
         }
     }
     private fun resume(p:Player){if(p.playbackState==Player.STATE_ENDED)p.seekTo(0);p.play()}
+    // ExoPlayer can replace the Timeline instance when source information
+    // becomes available. Compare the actual playlist/selection, not its object identity.
+    private data class QueueState(val keys:List<String>,val index:Int,val playing:Boolean,val shuffle:Boolean,val repeat:Int)
+    private fun queueState(p:Player)=QueueState(List(p.mediaItemCount){p.getMediaItemAt(it).mediaId},
+        p.currentMediaItemIndex,p.playWhenReady,p.shuffleModeEnabled,p.repeatMode)
+
     private fun start(c:Context,group:String,account:Long,serial:Long,id:Int,token:String,expectedKey:String){
         val pending=goAsync()
         val h=Handler(Looper.getMainLooper())
-        val f=runCatching{MediaController.Builder(c,SessionToken(c,ComponentName(c,PlaybackService::class.java))).buildAsync()}.getOrElse{pending.finish();return}
+        var binding:ListenableFuture<MediaController>?=null
+        var queue:ListenableFuture<CarBrowser.WidgetQueuePlan>?=null
         var finished=false
         var started=false
-        fun finish(error:Boolean=false){
+        var queued=0
+        lateinit var timeout:Runnable
+        val label=group.substringBefore('/')
+        WidgetHub.actionResult(label,"Resolving selection")
+        fun finish(reason:String?=null){
             if(finished)return
             finished=true
-            if(error&&serial==sequence)Toast.makeText(c,"Replay: selection unavailable. Open Replay to check your library.",Toast.LENGTH_SHORT).show()
-            try{MediaController.releaseFuture(f)}finally{pending.finish()}
+            h.removeCallbacks(timeout)
+            queue?.cancel(false)
+            if(serial==sequence){
+                WidgetHub.actionResult(label,reason?:"Playing · $queued tracks")
+                if(reason!=null)Toast.makeText(c,"Replay: $reason",Toast.LENGTH_SHORT).show()
+            }
+            try{binding?.let{MediaController.releaseFuture(it)}}finally{pending.finish()}
         }
-        h.postDelayed({finish(!started)},8500)
-        f.addListener({
-            if(finished)return@addListener
-            if(runCatching{f.get()}.getOrNull()==null){finish(true);return@addListener}
-            val p=PlaybackService.watchPlayer()
-            if(p==null||serial!=sequence){finish(true);return@addListener}
-            val timeline=p.currentTimeline
-            val key=p.currentMediaItem?.mediaId
-            val playing=p.playWhenReady
-            val queue=PlaybackService.widgetQueue(group,account)
-            if(queue==null){finish(true);return@addListener}
-            queue.addListener({
+        timeout=Runnable{finish(if(started)null else "Playback request timed out")}
+        h.postDelayed(timeout,8500)
+
+        fun resolve(p:Player){
+            if(finished)return
+            if(serial!=sequence||PlaybackService.watchPlayer()!==p){finish("Playback changed");return}
+            val before=queueState(p)
+            val requested=PlaybackService.widgetQueue(group,account)
+            if(requested==null){finish("Playback unavailable");return}
+            queue=requested
+            requested.addListener({
                 if(!finished){
-                    val result=runCatching{queue.get()}.getOrNull()
-                    val kind=WidgetProviders.kind(c,id)
-                    val valid=result!=null&&kind!=null&&WidgetStore.read(c,id,kind).token==token&&serial==sequence&&
-                        PlaybackService.watchPlayer()===p&&p.currentTimeline===timeline&&p.currentMediaItem?.mediaId==key&&p.playWhenReady==playing&&
-                        Telegram.isReady()&&result.plan.account==Telegram.accountId&&!Downloads.isClearing&&
-                        result.saver==RecordingCatalog.saver()&&result.titleOnly==Library.prefs().getBoolean("albumsByTitle",false)&&
-                        result.sources==Library.sources(result.plan.account).map{it.key}.toSet()
-                    if(valid&&result!=null){
-                        val plan=result.plan
-                        if(expectedKey.isNotBlank()&&plan.items[plan.index].mediaId!=expectedKey){finish(true);return@addListener}
-                        val ok=runCatching{
-                            plan.restoredShuffle?.let{p.shuffleModeEnabled=it}
-                            if(plan.smart)p.shuffleModeEnabled=false
-                            p.setMediaItems(plan.items,plan.index,plan.position);p.prepare();p.play()
-                        }.isSuccess
-                        started=ok
-                        h.postDelayed({finish(!ok)},1000)
-                    }else finish(true)
+                    val attempt=runCatching{requested.get()}
+                    val result=attempt.getOrNull()
+                    if(result==null){
+                        val cause=attempt.exceptionOrNull()?.let{it.cause?:it}
+                        finish(if(cause is CarBrowser.EmptySelection)"No tracks in this collection" else "Library selection unavailable" + (cause?.let{" (${it.javaClass.simpleName})"}?:""))
+                    }else{
+                        val kind=WidgetProviders.kind(c,id)
+                        val reason=when{
+                            kind==null||WidgetStore.read(c,id,kind).token!=token->"Widget configuration changed"
+                            serial!=sequence||PlaybackService.watchPlayer()!==p||queueState(p)!=before->"Playback changed"
+                            !Telegram.isReady()||result.plan.account!=Telegram.accountId->"Account changed"
+                            Downloads.isClearing->"Cache cleanup"
+                            result.saver!=RecordingCatalog.saver()||result.titleOnly!=Library.prefs().getBoolean("albumsByTitle",false)||
+                                result.sources!=Library.sources(result.plan.account).map{it.key}.toSet()->"Library changed"
+                            expectedKey.isNotBlank()&&result.plan.items[result.plan.index].mediaId!=expectedKey->"Saved queue changed"
+                            else->null
+                        }
+                        if(reason!=null)finish(reason)
+                        else{
+                            val plan=result.plan
+                            val playback=runCatching{
+                                plan.restoredShuffle?.let{p.shuffleModeEnabled=it}
+                                if(plan.smart)p.shuffleModeEnabled=false
+                                p.setMediaItems(plan.items,plan.index,plan.position);p.prepare();p.play()
+                            }
+                            if(playback.isSuccess){
+                                started=true
+                                queued=plan.items.size
+                                if(binding==null)finish()else h.postDelayed({finish()},1000)
+                            }else{
+                                finish("Unable to start playback (${playback.exceptionOrNull()?.javaClass?.simpleName?:"error"})")
+                            }
+                        }
+                    }
                 }
             },c.mainExecutorCompat())
+        }
+
+        // If Replay already has a player, use it exactly like the Watch
+        // client. Do not reconnect to Media3 for every preset tap.
+        PlaybackService.watchPlayer()?.let{resolve(it);return}
+        val f=runCatching{MediaController.Builder(c,SessionToken(c,ComponentName(c,PlaybackService::class.java))).buildAsync()}
+            .getOrElse{finish("Playback connection unavailable");return}
+        binding=f
+        f.addListener({
+            if(!finished){
+                val p=PlaybackService.watchPlayer()
+                if(runCatching{f.get()}.getOrNull()==null||p==null)finish("Playback connection unavailable")
+                else resolve(p)
+            }
         },c.mainExecutorCompat())
     }
 }
