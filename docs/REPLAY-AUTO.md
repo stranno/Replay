@@ -1,4 +1,4 @@
-# Replay Auto (0.8.0)
+# Replay Auto (0.8.1)
 
 Replay uses the standard Android Auto media browser/session, not the experimental
 Car App Library MEDIA templates. The host controls the final layout, visible
@@ -29,9 +29,12 @@ index; sign in and choose sources on the phone first.
 2. Enable DBG and run **Test platform media browser** to validate the legacy
    handshake without a car. This is not a host/UI test.
 3. On Android Auto, verify Home / Library / Playlists / Podcasts or the
-   compact fallback. Open Albums, Artists, Genres, Sources and Topics. Check
-   saved playlists, favorites and recent albums; artwork should be shown for
-   already cached covers. Verify a compilation with title-only grouping.
+   compact fallback. Library navigation categories should be compact rows with
+   small icons, not large tiles. Open Albums (cover grid), Artists, Genres,
+   Sources and Topics (lists). Check saved playlists, favorites and recent
+   albums; artwork should be shown for already cached covers. Verify that
+   uncached albums use the padded placeholder. Actual sizing is host-controlled.
+   Verify a compilation with title-only grouping.
 4. Select a middle song in an album, source or personal playlist. Verify
    Previous/Next, queue contents, selected position and quality representative.
    Repeat with a collection >100 tracks. A car-created queue is limited to 500

@@ -31,6 +31,33 @@ class CarTests(unittest.TestCase):
         self.assertIn("CarPolicy.resume",src)
         self.assertIn("replay-queue-$account",src)
 
+    def test_compact_category_rows_keep_album_grids(self):
+        src=(APP/"CarBrowser.kt").read_text()
+        self.assertIn("private const val CATEGORY_LIST=3",src)
+        self.assertNotIn("CATEGORY_GRID",src)
+        self.assertIn("=node(id,title,res,CATEGORY_LIST,childStyle)",src)
+        library=src.split('"library"->listOf(',1)[1].split('"playlists"->',1)[0]
+        for key in ("albums","artists","genres","all","sources"):
+            self.assertIn(f'category("{key}",',library)
+        self.assertIn('category("albums","Albums",R.drawable.car_album,GRID)',library)
+        self.assertIn('category("genres","Genres",R.drawable.car_genre)',library)
+        self.assertIn('if(n.base=="albums"||n.base=="recent-albums")GRID else LIST',src)
+        self.assertIn("if(style==LIST&&artwork==null)CATEGORY_LIST else style",src)
+        self.assertIn("if(style==GRID)R.drawable.car_album_placeholder",src)
+        self.assertIn("else rows.subList(n.start,end).map{song(it,n.base)}",src)
+
+    def test_navigation_vector_sizes(self):
+        drawables=ROOT/"app/src/main/res/drawable"
+        for name in ("car_album","car_artist","car_genre","car_music","car_folder"):
+            root=ET.parse(drawables/(name+".xml")).getroot()
+            self.assertEqual(root.tag,"vector")
+            self.assertEqual(root.get(ANDROID+"width"),"48dp")
+            self.assertEqual(root.get(ANDROID+"height"),"48dp")
+        placeholder=ET.parse(drawables/"car_album_placeholder.xml").getroot()
+        self.assertEqual(placeholder.get(ANDROID+"width"),"96dp")
+        self.assertEqual(placeholder.get(ANDROID+"viewportWidth"),"48")
+        self.assertIsNotNone(placeholder.find("group/path"))
+
     def test_read_only_artwork_authority(self):
         manifest=ET.parse(ROOT/"app/src/main/AndroidManifest.xml").getroot()
         provider=next(x for x in manifest.find("application").findall("provider") if x.get(ANDROID+"name")==".CarArtworkProvider")

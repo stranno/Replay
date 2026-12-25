@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.1
+- Use compact Android Auto category rows instead of oversized Library navigation tiles. Keep album artwork grids and song lists, differentiate genre icons and improve browsing vector resolution and missing-cover placeholders. Preserve host-controlled layout, playback and Wear protocol.
+
 ## 0.8.0
 - Expand the existing Android Auto media browser with Home, Library, Playlists and Podcasts tabs, local collections, recent albums, favorites, smart shuffle and a saved queue resume action. Respect smaller root limits.
 - Provide list/grid hints, category icons and authorized, read-only cached artwork URIs. No extra database, audio download path or Car App Library dependency.

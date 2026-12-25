@@ -9,7 +9,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.8.0"
+        versionName = "0.8.1"
     }
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/wear"))
     buildFeatures { compose = true; buildConfig = true }
