@@ -1,4 +1,4 @@
-# Replay Auto (0.9.2)
+# Replay Auto (0.9.3)
 
 Replay uses the standard Android Auto media browser/session, not the experimental
 Car App Library MEDIA templates. The host controls the final layout, visible
@@ -27,10 +27,13 @@ index; sign in and choose sources on the phone first.
   intrinsic size to avoid mixing small 24/48 dp sources when the host
   rasterizes or scales them. The 96 dp dimension is a source size, not a
   fixed on-screen display size.
-- Navigation lists share consistent optical margins and category-list hints.
-  Quick Play actions remain directly playable with regular list hints and
-  separately padded glyphs, because the host's category-list margins are only
-  available for browsable items.
+- Use regular list hints for icon-only navigation rows, just like Quick Play.
+  The host's special category-list renderer still produced visibly blurred
+  icons in DHU even with the larger vectors. Dedicated row vectors now apply
+  a 0.76 centered scale instead of relying on host category margins. Their
+  resource names are also distinct from the previous category icons.
+  The unpadded vectors for the four top-level tabs are unchanged; direct
+  actions stay playable and folder rows stay browsable.
 - Missing song covers use a padded note; missing album-grid covers use a
   128 dp padded disc vector. Cached cover URIs remain unchanged.
 - The host still determines actual pixel size, row height, tint and spacing.
@@ -50,8 +53,10 @@ index; sign in and choose sources on the phone first.
    albums; artwork should be shown for already cached covers. Verify that
    uncached albums use the padded placeholder. Actual sizing is host-controlled.
    Compare Quick Play glyph sizes and sharpness with Favorites and Library,
-   then verify the four tabs, Playlists and Podcasts. Reconnect Auto after
-   upgrading if it displays cached icons; no library reset is required.
+   then verify the four tabs, Playlists and Podcasts. Check contrast with
+   both available day/night themes and whether the host still shows browse
+   indicators. Reconnect Auto after upgrading if it displays cached icons;
+   no library reset is required.
    Verify a compilation with title-only grouping.
 4. Select a middle song in an album, source or personal playlist. Verify
    Previous/Next, queue contents, selected position and quality representative.

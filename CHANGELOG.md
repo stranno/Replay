@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.3
+- Route icon-only Android Auto navigation rows through the regular list renderer used by Quick Play instead of the host category renderer, which appeared blurred in DHU and vehicle tests. Add dedicated padded row vectors with new resource URIs; keep tab icons, album grids and playback actions unchanged.
+
 ## 0.9.2
 - Normalize Android Auto browsing icons with dedicated high-resolution vector resources and consistent optical margins across Home, Library, Playlists and Podcasts. Pad direct-play actions separately to compensate for host category insets.
 - Improve missing-art placeholders without changing cached album artwork, browsing behavior, playback controls, widgets or Wear OS transport.

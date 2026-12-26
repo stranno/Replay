@@ -34,24 +34,29 @@ class CarTests(unittest.TestCase):
 
     def test_compact_category_rows_keep_album_grids(self):
         src=(APP/"CarBrowser.kt").read_text()
-        self.assertIn("private const val CATEGORY_LIST=3",src)
+        self.assertNotIn("CATEGORY_LIST",src)
         self.assertNotIn("CATEGORY_GRID",src)
-        self.assertIn("=node(id,title,res,CATEGORY_LIST,childStyle)",src)
+        self.assertIn("=node(id,title,res,LIST,childStyle)",src)
         library=src.split('"library"->listOf(',1)[1].split('"playlists"->',1)[0]
         for key in ("albums","artists","genres","all","sources"):
             self.assertIn(f'category("{key}",',library)
-        self.assertIn('category("albums","Albums",R.drawable.car_browse_album,GRID)',library)
-        self.assertIn('category("genres","Genres",R.drawable.car_browse_genre)',library)
+        self.assertIn('category("albums","Albums",R.drawable.car_browse_row_album,GRID)',library)
+        self.assertIn('category("genres","Genres",R.drawable.car_browse_row_genre)',library)
         self.assertIn('if(n.base=="albums"||n.base=="recent-albums")GRID else LIST',src)
-        self.assertIn("if(style==LIST&&artwork==null)CATEGORY_LIST else style",src)
+        self.assertIn("style=style,group=header",src)
+        self.assertIn('folder("favorites","Favorites",icon(R.drawable.car_browse_row_heart),style=LIST',src)
+        self.assertIn("roots(compact=true)",src)
+        self.assertIn("if(compact)R.drawable.car_browse_row_library else R.drawable.car_browse_library",src)
+        self.assertIn(".setIsBrowsable(true).setIsPlayable(false)",src)
         self.assertIn("if(style==GRID)R.drawable.car_browse_album_placeholder",src)
         self.assertIn("else rows.subList(n.start,end).map{song(it,n.base)}",src)
 
     def test_navigation_vector_sizes(self):
         drawables=ROOT/"app/src/main/res/drawable"
-        names={"home","library","playlist","podcast","album","artist","genre",
-               "music","folder","heart","history","quick_play","quick_shuffle",
-               "song_placeholder","album_placeholder"}
+        tabs={"home","library","playlist","podcast"}
+        rows=tabs|{"album","artist","genre","music","folder","heart","history"}
+        names=tabs|{"row_"+name for name in rows}|{
+               "quick_play","quick_shuffle","song_placeholder","album_placeholder"}
         expected={"car_browse_"+name for name in names}
         self.assertEqual({p.stem for p in drawables.glob("car_browse_*.xml")},expected)
         for name in expected:
@@ -62,6 +67,13 @@ class CarTests(unittest.TestCase):
             self.assertEqual(root.get(ANDROID+"height"),size,name)
             self.assertEqual(root.get(ANDROID+"viewportWidth"),"24",name)
             self.assertEqual(root.get(ANDROID+"viewportHeight"),"24",name)
+            if name.startswith("car_browse_row_"):
+                group=root.find("group")
+                self.assertIsNotNone(group,name)
+                self.assertEqual(group.get(ANDROID+"scaleX"),"0.76",name)
+                self.assertEqual(group.get(ANDROID+"scaleY"),"0.76",name)
+                self.assertEqual(group.get(ANDROID+"pivotX"),"12",name)
+                self.assertEqual(group.get(ANDROID+"pivotY"),"12",name)
             paths=root.findall(".//path")
             self.assertTrue(paths,name)
             for path in paths:
