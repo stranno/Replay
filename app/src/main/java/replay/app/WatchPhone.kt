@@ -44,7 +44,7 @@ internal object WatchPhone {
     private val main=Handler(Looper.getMainLooper())
     private val worker=ThreadPoolExecutor(1,1,15L,TimeUnit.SECONDS,ArrayBlockingQueue(16)).apply{allowCoreThreadTimeOut(true)}
     private val revision=AtomicLong()
-    private data class Lease(val token:String,var seen:Long,var last:Long,var art:String="")
+    private data class Lease(val token:String,var seen:Long,val order:WatchWire.CommandOrder=WatchWire.CommandOrder(),var art:String="")
     private val leases=LinkedHashMap<String,Lease>()
     @Volatile private var interested=false
     private var sequence=0L
@@ -145,9 +145,10 @@ internal object WatchPhone {
         prune()
         if(op=="subscribe"){
             val previous=leases[node]
-            if(previous!=null&&previous.token==token&&id<=previous.last)return
             if(previous==null&&leases.size>=4)leases.remove(leases.keys.first())
-            val lease=if(previous!=null&&previous.token==token)previous.apply{seen=now();last=id}else Lease(token,now(),id)
+            val lease=if(previous!=null&&previous.token==token)previous else Lease(token,now())
+            if(!lease.order.accept(id,op))return
+            lease.seen=now()
             if(q.optString("artKey")!=lease.art)lease.art=""
             leases[node]=lease;interested=true;scheduleExpiry()
             if(!Telegram.hasClient()&&now()-restoreAt>30000){
@@ -161,8 +162,8 @@ internal object WatchPhone {
             return
         }
         val lease=current(node,token)?:return
-        if(id<=lease.last)return
-        lease.last=id;lease.seen=now();scheduleExpiry()
+        if(!lease.order.accept(id,op))return
+        lease.seen=now();scheduleExpiry()
         if(op=="unsubscribe"){leases.remove(node);prune();scheduleExpiry();return}
         Diagnostics.event("Watch: "+op)
         if(op=="browse"){browse(node,lease,id,q);return}
@@ -475,7 +476,7 @@ internal object WatchPhone {
                 PlayPlan(rows.subList(start,end).map{it.item()},selected-start,pos,chosen.key,Library.sources(account).map{it.key}.toSet(),catalog.saver)
             }
             main.post{
-                if(current(node,lease.token)!==lease||account!=Telegram.accountId||lease.last!=id)return@post
+                if(current(node,lease.token)!==lease||account!=Telegram.accountId||!lease.order.current(id))return@post
                 val plan=result.getOrNull()
                 if(plan==null){error(node,lease,id,"No available tracks");return@post}
                 withPlayer(node,lease,id){p->
@@ -498,13 +499,13 @@ internal object WatchPhone {
             main.removeCallbacks(expire)
             if(timedOut)return@addListener
             val controller=runCatching{f.get()}.getOrNull()
-            if(current(node,lease.token)===lease&&lease.last==id){
+            if(current(node,lease.token)===lease&&lease.order.current(id)){
                 val p=PlaybackService.watchPlayer()
                 if(controller!=null&&p!=null)runCatching{action(p)}.onFailure{error(node,lease,id,"Unable to start playback")}
                 else error(node,lease,id,"Unable to start playback")
             }
             // Let Media3 handle the normal foreground transition before releasing this short-lived binding.
             main.postDelayed({MediaController.releaseFuture(f)},1500)
-        },context.mainExecutor)
+        },context.mainExecutorCompat())
     }
 }

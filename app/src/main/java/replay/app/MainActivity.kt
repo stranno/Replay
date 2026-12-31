@@ -96,7 +96,7 @@ class MainActivity:ComponentActivity(){
                     if(retries>0)handler.postDelayed({if(foreground&&!isDestroyed)connectPlayback(retries-1)},350)
                 }
             }
-        },mainExecutor)
+        },mainExecutorCompat())
     }
     private fun refreshNow(){
         val p=controller?:return

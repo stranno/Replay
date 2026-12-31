@@ -682,7 +682,7 @@ class PlaybackService:MediaLibraryService(){
                     if(destroyed)return@transform LibraryResult.ofError<Void>(SessionError.ERROR_INVALID_STATE)
                     session.notifySearchResultChanged(browser,query,items!!.size,params)
                     LibraryResult.ofVoid()
-                },mainExecutor),Exception::class.java,{LibraryResult.ofError<Void>(SessionError.ERROR_IO)},mainExecutor)
+                },mainExecutorCompat()),Exception::class.java,{LibraryResult.ofError<Void>(SessionError.ERROR_IO)},mainExecutorCompat())
             }
             override fun onGetSearchResult(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,query:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>>{
                 if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
@@ -692,7 +692,7 @@ class PlaybackService:MediaLibraryService(){
                     val from=(page.toLong()*pageSize).coerceAtMost(rows.size.toLong()).toInt()
                     val end=(from.toLong()+pageSize).coerceAtMost(rows.size.toLong()).toInt()
                     LibraryResult.ofItemList(rows.subList(from,end),params)
-                },mainExecutor),Exception::class.java,{LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError.ERROR_IO)},mainExecutor)
+                },mainExecutorCompat()),Exception::class.java,{LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError.ERROR_IO)},mainExecutorCompat())
             }
             override fun onSetMediaItems(session:MediaSession,controller:MediaSession.ControllerInfo,mediaItems:List<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<MediaSession.MediaItemsWithStartPosition>{
                 if(!this@PlaybackService.browser.allowed(controller))return Futures.immediateFailedFuture(SecurityException("Media library access denied"))
@@ -705,7 +705,7 @@ class PlaybackService:MediaLibraryService(){
                         if(p.smart)player.shuffleModeEnabled=false
                         else p.restoredShuffle?.let{player.shuffleModeEnabled=it}
                         MediaSession.MediaItemsWithStartPosition(p.items,p.index,p.position)
-                    },mainExecutor)
+                    },mainExecutorCompat())
                 }
                 return super.onSetMediaItems(session,controller,mediaItems,startIndex,startPositionMs)
             }

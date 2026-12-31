@@ -6,6 +6,9 @@ val keyPath = providers.environmentVariable("REPLAY_SIGNING_PATH").orElse("").ge
 val updateRepo = providers.environmentVariable("REPLAY_UPDATE_REPO").orElse("stranno/Replay").get().trim()
 require(updateRepo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
 android {
+    if (providers.gradleProperty("compatLint").isPresent) {
+        lint { checkOnly.add("NewApi") }
+    }
     namespace = "replay.app"
     compileSdk = 36
     buildFeatures { buildConfig = true; compose = true }
@@ -15,7 +18,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.9.3"
+        versionName = "0.9.4"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("int", "TELEGRAM_API_ID", (apiId.toIntOrNull() ?: 0).toString())
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$apiHash\"")

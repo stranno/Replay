@@ -1,8 +1,8 @@
-# Replay Watch — 0.7.2
+# Replay Watch — 0.9.4
 
 ## Installation
 
-Install the matching 0.7.2 phone APK and the separately built `replay-watch.apk`.
+Install the matching 0.9.4 phone APK and the separately built `replay-watch.apk`.
 The two modules have the same application ID (`replay.app`) and must have the
 same signing certificate. A debug APK signed on another machine may not pair
 with a persistently signed phone build. GitHub Actions verifies the two signers;
@@ -78,7 +78,7 @@ The library uses the existing quality projection and personal store.
 
 ## First physical-device verification
 
-1. Install both signed 0.7.2 APKs, open Replay on the phone, and start a song.
+1. Install both signed 0.9.4 APKs, open Replay on the phone, and start a song.
 2. Open Replay Watch. Confirm title, format, art, timing, transport, seek, volume
    and favorites both ways. Test a podcast and a queue with more than 24 items.
 3. Close the phone UI (not force-stop), play from a source or a playlist on the
@@ -101,3 +101,11 @@ The library uses the existing quality projection and personal store.
 The host regression suite checks protocol bounds and build identity but cannot
 exercise GMS Data Layer, Android compilation or physical watch UI. Empirically
 verify rendering, touch target size, rotary behavior and battery usage on a watch.
+
+## Playback order regression check
+
+Start a large playlist while the phone service is cold. Adjust volume, browse
+another page or renew the subscription during preparation. The original
+selection should start exactly once. Repeat with a second explicit selection
+and verify the newer selection wins. A disconnected lease must never start
+a deferred selection after reconnection.

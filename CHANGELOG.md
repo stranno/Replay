@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.4
+- Use AndroidX main-thread dispatch on Android 8.0 and 8.1 across phone, car, widgets and watch controls.
+- Keep pending watch playback requests alive during renewals, browsing, favorites and volume adjustments. Newer transport commands still supersede earlier requests.
+
 ## 0.9.3
 - Route icon-only Android Auto navigation rows through the regular list renderer used by Quick Play instead of the host category renderer, which appeared blurred in DHU and vehicle tests. Add dedicated padded row vectors with new resource URIs; keep tab icons, album grids and playback actions unchanged.
 

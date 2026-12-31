@@ -2,6 +2,14 @@ import replay.wire.WatchWire;
 public class WatchWireTest {
     private static void check(boolean b){if(!b)throw new AssertionError();}
     public static void main(String[] args) {
+        WatchWire.CommandOrder order = new WatchWire.CommandOrder();
+        check(order.accept(1,"subscribe") && order.accept(2,"playGroup"));
+        check(order.accept(3,"subscribe") && order.accept(4,"volume"));
+        check(order.accept(5,"browse") && order.accept(6,"queue") && order.current(2));
+        check(!order.accept(6,"pause") && !order.accept(2,"playGroup") && order.current(2));
+        check(order.accept(7,"resume") && !order.current(2) && order.current(7));
+        check(order.accept(8,"pause") && !order.current(7));
+        check(!new WatchWire.CommandOrder().current(7));
         check(WatchWire.validSession("c0da233e-8df9-4c48-903e-a39eb4d02b00"));
         check(!WatchWire.validSession("test"));
         check(WatchWire.validOp("playGroup") && !WatchWire.validOp("delete") && !WatchWire.validOp("download"));

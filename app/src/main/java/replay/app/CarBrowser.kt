@@ -92,7 +92,7 @@ internal class CarBrowser(private val context:Context) {
         return result
     }
     private fun <T:Any> query(action:()->LibraryResult<T>):ListenableFuture<LibraryResult<T>> =
-        Futures.catching(submit(action),Exception::class.java,{LibraryResult.ofError<T>(SessionError.ERROR_IO)},context.mainExecutor)
+        Futures.catching(submit(action),Exception::class.java,{LibraryResult.ofError<T>(SessionError.ERROR_IO)},context.mainExecutorCompat())
     private fun model(a:Long):CarLibrary {
         val at=revision.get()
         val saver=RecordingCatalog.saver()

@@ -26,6 +26,25 @@ public final class WatchWire {
     }
     private static final Pattern SESSION = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Set<String> OPS = new HashSet<>(Arrays.asList("subscribe","unsubscribe","play","pause","previous","next","seek","volume","favorite","shuffle","repeat","queue","jump","browse","playGroup","resume"));
+    /** One per lease, confined to the phone's main thread. */
+    public static final class CommandOrder {
+        private long lastMessage, lastTransport;
+
+        public boolean accept(long id, String op) {
+            if (!validSeq(id) || id <= lastMessage || !validOp(op)) return false;
+            lastMessage = id;
+            switch (op) {
+                case "subscribe": case "browse": case "queue": case "volume": case "favorite":
+                    break;
+                default:
+                    lastTransport = id;
+            }
+            return true;
+        }
+
+        public boolean current(long id) { return id > 0 && lastTransport == id; }
+    }
+
     public static boolean validSession(String value) { return SESSION.matcher(value).matches(); }
     public static boolean validOp(String value) { return OPS.contains(value); }
     public static boolean validPage(int page) { return page >= 0 && page <= 10000; }

@@ -1,4 +1,4 @@
-# Replay Auto (0.9.3)
+# Replay Auto (0.9.4)
 
 Replay uses the standard Android Auto media browser/session, not the experimental
 Car App Library MEDIA templates. The host controls the final layout, visible

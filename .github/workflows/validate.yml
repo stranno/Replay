@@ -1,0 +1,44 @@
+name: Replay validation
+on:
+  pull_request:
+  push:
+    branches: ['fix/**', 'feature/**', 'experimental/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: python3 -B -m unittest discover -s tests -v
+      - uses: android-actions/setup-android@v4.0.3
+        with:
+          packages: platform-tools
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - run: gradle --no-daemon :app:assembleDebug :wear:assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/experimental/')
+        with:
+          name: replay-lab
+          path: app/build/outputs/apk/debug/app-universal-debug.apk
+          if-no-files-found: error
+      - run: gradle --no-daemon -PcompatLint :app:lintDebug
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
