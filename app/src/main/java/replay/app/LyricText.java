@@ -179,6 +179,15 @@ public final class LyricText {
         }
         return new LyricText(out,precision);
     }
+    /** Static sample for a single DHU browse request. Never schedule updates. */
+    public String preview(long position) {
+        int index = precision == 0 ? 0 : active(position);
+        if (index < 0 || index >= lines.size()) return "";
+        String value = lines.get(index).text.trim().replaceAll("\\s+", " ");
+        if (value.codePointCount(0, value.length()) <= 48) return value;
+        return value.substring(0, value.offsetByCodePoints(0, 47)) + "…";
+    }
+
     public int active(long position){
         if(precision==0||lines.isEmpty())return -1;
         int lo=0,hi=lines.size()-1,found=-1;

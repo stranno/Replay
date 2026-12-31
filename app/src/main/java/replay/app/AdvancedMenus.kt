@@ -121,7 +121,15 @@ internal class AdvancedMenus(
         }}
     }
     private fun carControls(){
-        choice("Android Auto controls",listOf("Music actions","Podcast actions","Playlist destination")){which->
+        choice("Android Auto controls",listOf("Music actions","Podcast actions","Playlist destination","Static lyric preview (DHU)")){which->
+            if(which==3){
+                single("Desktop Head Unit testing only",listOf("Off","Show one line on Home"),
+                    if(p.getBoolean("labLyrics",false))1 else 0){i->
+                    p.edit().putBoolean("labLyrics",i==1).apply()
+                    note("Reopen Home in the Desktop Head Unit")
+                }
+                return@choice
+            }
             if(which==2){
                 val lists=PersonalStore.current(Telegram.accountId).playlists
                 val selected=p.getString("carPlaylist","").orEmpty()

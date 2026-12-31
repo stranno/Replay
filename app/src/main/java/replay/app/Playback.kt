@@ -659,7 +659,12 @@ class PlaybackService:MediaLibraryService(){
             }
             override fun onGetChildren(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,parentId:String,page:Int,pageSize:Int,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                 if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
-                return this@PlaybackService.browser.getChildren(parentId,params)
+                val car = this@PlaybackService.browser
+                val preview = if ((parentId == "home" || parentId.startsWith("home/compact/")) &&
+                    car.verifiedAuto(browser) && Library.prefs().getBoolean("labLyrics", false)) {
+                    player.currentMediaItem?.mediaId?.let { it to player.currentPosition }
+                } else null
+                return car.getChildren(parentId, params, preview)
             }
             override fun onGetItem(session:MediaLibrarySession,browser:MediaSession.ControllerInfo,mediaId:String):ListenableFuture<LibraryResult<MediaItem>> {
                 if(!this@PlaybackService.browser.allowed(browser))return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))

@@ -209,13 +209,31 @@ internal class CarBrowser(private val context:Context) {
         return if(groups!=null)groups.subList(n.start,end).map{groupItem(it,if(n.base=="albums"||n.base=="recent-albums")GRID else LIST)}
         else rows.subList(n.start,end).map{song(it,n.base)}
     }
-    fun getChildren(parent:String,params:LibraryParams?):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+    private fun previewRow(m: CarLibrary, rows: List<MediaItem>, sample: Pair<String, Long>): List<MediaItem> {
+        val (key, position) = sample
+        if (key !in m.byKey) return rows
+        val line = runCatching {
+            val snapshot = Lyrics.snapshot(key)
+            snapshot.lyrics?.preview((position + snapshot.offset).coerceAtLeast(0))
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return rows
+        return rows.map { row ->
+            if (row.mediaId != "recent") row else {
+                val metadata = row.mediaMetadata.buildUpon().setSubtitle("♪ $line").build()
+                row.buildUpon().setMediaMetadata(metadata).build()
+            }
+        }
+    }
+
+    fun getChildren(parent:String,params:LibraryParams?,preview:Pair<String,Long>?=null):ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
         rootChildren(parent)?.let{trace("Root children: ${it.size}");return Futures.immediateFuture(LibraryResult.ofItemList(it,params))}
         return query{
             val a=account()
             if(a==0L)LibraryResult.ofError(accountError())else {
                 val started=SystemClock.elapsedRealtime()
-                val m=model(a);val items=children(m,parent)
+                val m=model(a)
+                val items=children(m,parent)?.let { rows ->
+                    if (preview == null) rows else previewRow(m, rows, preview)
+                }
                 if(items==null||!stillCurrent(m))LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
                 else{trace("Children returned: ${items.size} / ${SystemClock.elapsedRealtime()-started} ms");LibraryResult.ofItemList(items,params)}
             }

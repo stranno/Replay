@@ -88,6 +88,10 @@ class Updater(private val activity: Activity) {
         return Update(code,meta.getString("versionName"),meta.optString("commit").take(8),"$base/$name",sha,size)
     }
     fun check(manual:Boolean) {
+        if (BuildConfig.APPLICATION_ID.endsWith(".autolab")) {
+            if (manual) message("Replay Auto Lab", "Install lab builds from GitHub Actions.")
+            return
+        }
         if(busy){if(manual)message("Updates","Already working…");return}
         busy=true;val stable=prefs.getBoolean("stable",false)
         worker.execute {

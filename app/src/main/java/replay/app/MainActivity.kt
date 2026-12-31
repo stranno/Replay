@@ -72,7 +72,6 @@ class MainActivity:ComponentActivity(){
         connectPlayback()
         if(Telegram.hasClient())auth() else {val id=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_ID else prefs.getInt("apiId",0);val hash=if(BuildConfig.TELEGRAM_API_ID>0)BuildConfig.TELEGRAM_API_HASH else prefs.getString("apiHash","").orEmpty();if(id>0&&hash.isNotBlank())start(id,hash) else credentials()}
         widgetIntent(intent)
-        updater.autoCheck()
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);widgetIntent(intent)}
     private fun widgetIntent(intent:Intent){

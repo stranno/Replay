@@ -14,11 +14,11 @@ android {
     buildFeatures { buildConfig = true; compose = true }
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/wear"))
     defaultConfig {
-        applicationId = "replay.app"
+        applicationId = "replay.app.autolab"
         minSdk = 26
         targetSdk = 34
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.9.4"
+        versionName = "0.9.4-lab"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("int", "TELEGRAM_API_ID", (apiId.toIntOrNull() ?: 0).toString())
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$apiHash\"")

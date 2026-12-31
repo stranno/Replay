@@ -33,6 +33,12 @@ public final class LyricsTest {
     }
     private static EmbeddedLyrics.Result inspect(File f,byte[] raw)throws Exception{Files.write(f.toPath(),raw);return EmbeddedLyrics.scan(f);}
     public static void main(String[] args)throws Exception{
+        LyricText sample = LyricText.parse("[00:01.00]Alpha\n[00:03.00]Beta");
+        check(sample.preview(500).isEmpty(), "before first cue");
+        check(sample.preview(3000).equals("Beta"), "active cue");
+        check(LyricText.parse("Alpha\nBeta").preview(9000).equals("Alpha"), "plain text");
+        String longLine = LyricText.parse("X".repeat(46) + "🌟abc").preview(0);
+        check(longLine.endsWith("🌟…"), "unicode truncation");
         LyricText doc=LyricText.parse("[offset:100]\n[00:02.00]<00:02.00>One <00:02.40>two\n[00:05.00]Three");
         check(doc.precision==2&&doc.lines.size()==2,"enhanced LRC");
         check(doc.active(2099)==-1&&doc.active(2100)==0&&doc.active(5100)==1,"lookup and offset");

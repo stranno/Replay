@@ -5,11 +5,11 @@ android {
     compileSdk = 36
     defaultConfig {
         // Data Layer requires the exact same application ID and signing certificate.
-        applicationId = "replay.app"
+        applicationId = "replay.app.autolab"
         minSdk = 30
         targetSdk = 36
         versionCode = providers.environmentVariable("REPLAY_BUILD_CODE").orElse("1").get().toInt()
-        versionName = "0.9.4"
+        versionName = "0.9.4-lab"
     }
     sourceSets.getByName("main").java.srcDir(rootProject.file("shared/wear"))
     buildFeatures { compose = true; buildConfig = true }
